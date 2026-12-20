@@ -1,0 +1,7 @@
+{
+  "name": "sdm-ui",
+  "version": "0.1.0",
+  "description": "LVGL user interface for the WA0RC desktop station monitor (board independent).",
+  "frameworks": "*",
+  "platforms": "*"
+}

@@ -1,0 +1,60 @@
+# Configuration
+
+The monitor has no web page, no app and no network management: the building's
+guest Wi-Fi isolates clients, so nothing can reach the device. Everything is
+set on the screen or in a file on the microSD card.
+
+## Where settings live
+
+1. **`/wa0rc/config.json` on the SD card** (FAT32). This is the master copy.
+2. **Internal memory (NVS)**: a copy of the last good settings, used when the
+   card is missing or its file can't be read.
+3. **Built-in defaults** when neither exists.
+
+Changes made on the screen (Wi-Fi, rotation, touch calibration) are saved to
+both the card and internal memory. When a card is inserted that has no
+`config.json`, the device writes its current settings there, so you can take
+the card to a computer and edit them.
+
+If the file isn't valid JSON, the device renames it to `config.bad.json`,
+keeps running on the last good settings and shows a warning (⚠ in the top bar,
+details under Settings). Individual bad fields are reported the same way and
+keep their default value.
+
+> **Passwords are stored in plain text** on the card and in internal memory.
+> Use a card that stays with the device.
+
+## Fields
+
+See [`config.example.json`](../config.example.json).
+
+| Field | Default | Meaning |
+|---|---|---|
+| `wifi` | `[]` | Networks in priority order. `password` empty = open network. Passwords are 8–63 characters. |
+| `feed_url` | `https://wa0rc.org/api/status` | Status feed. Must be `https://`. |
+| `poll_seconds` | `60` | How often to fetch (30–3600). The feed caches for 60 s, so faster is pointless. |
+| `stale_seconds` | `600` | After this long without fresh data the screen shows **NO DATA** (120–86400). |
+| `timezone` | `CST6CDT,M3.2.0,M11.1.0` | POSIX TZ string (US Central with DST). |
+| `schedule.enabled` | `true` | `false` = backlight always on. |
+| `schedule.days` | Mon–Fri | `["mon","tue",...]` |
+| `schedule.on` / `off` | `07:00` / `18:00` | Local time. `off` earlier than `on` = window runs past midnight. |
+| `tap_to_wake` | `false` | Tap the dark screen to light it for 2 minutes. |
+| `display.rotation` | `1` | 0–3. The ⟳ button on screen cycles it. |
+| `display.brightness` | `200` | 1–255 while the screen is on. |
+| `display.invert` | `false` | Flip panel colour inversion (some CYD batches show a negative image). |
+| `display.bgr` | `false` | Swap red and blue (some CYD batches). |
+| `touch` | (none) | Touch calibration written by the calibration screen. Delete it to recalibrate. |
+| `stations` | 3 WA0RC stations | Display order and the mode label shown under each call sign. Stations in the feed but not listed here appear last. |
+
+## Extra trusted certificates
+
+The firmware trusts the root CAs Cloudflare uses for wa0rc.org (Google Trust
+Services, Let's Encrypt, SSL.com, Sectigo/USERTrust). If the feed ever moves to
+a CA outside that list, put the root certificate(s) in PEM form at
+`/wa0rc/ca.pem`; no firmware update is needed.
+
+## Clock
+
+The clock comes from NTP. Guest networks often block NTP, so if it hasn't
+synced 15 s after Wi-Fi connects, the device reads the `Date` header from
+`http://wa0rc.org/` instead (needed before HTTPS certificates can be checked).
