@@ -94,10 +94,7 @@ Source load(sdm::Config& cfg, std::vector<sdm::ConfigError>& errors) {
     std::vector<sdm::ConfigError> errs;
     if (sdm::parseConfig(text.data(), text.size(), sdCfg, errs)) {
       Serial.printf("config: SD copy rev %d\n", sdCfg.rev);
-      // The SD file wins unless the internal copy is newer, which means an
-      // SD write failed after on-screen changes. Editing the file on a PC
-      // keeps its rev, so a tie goes to the SD card.
-      if (haveNvs && nvsCfg.rev > sdCfg.rev) {
+      if (sdm::preferInternal(haveNvs, nvsCfg, sdCfg)) {
         cfg = nvsCfg;
         errors.push_back({"config.json", "older than internal settings (SD write failed?); rewriting it"});
         std::string err;

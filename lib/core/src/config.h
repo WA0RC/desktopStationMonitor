@@ -45,6 +45,13 @@ struct ConfigError {
 // Returns false only when the document itself can't be parsed (cfg untouched).
 bool parseConfig(const char* json, size_t len, Config& cfg, std::vector<ConfigError>& errors);
 
+// Which copy to load when the SD card has a valid file. The SD file wins unless
+// the internal copy is newer, which means an SD write failed after on-screen
+// changes. Editing the file on a PC keeps its rev, so a tie goes to the SD card.
+inline bool preferInternal(bool haveInternal, const Config& internal, const Config& sd) {
+  return haveInternal && internal.rev > sd.rev;
+}
+
 // Pretty-printed JSON with every field.
 std::string serializeConfig(const Config& cfg);
 

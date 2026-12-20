@@ -6,6 +6,7 @@ platform and every library are pinned in `platformio.ini`.
 ```sh
 pip install platformio==6.1.18
 pio test -e native          # unit tests for lib/core (no hardware)
+pio test -e native_ui       # UI tests: real screens, simulated touch (no hardware)
 pio run -e cyd              # firmware for the single-USB 2.8" CYD (ILI9341); other envs in docs/boards.md
 pio run -e cyd -t upload    # flash over USB
 pio device monitor          # serial log, 115200 baud
@@ -33,6 +34,15 @@ python3 tools/contact_sheet.py shots cyd-landscape- sheet.png
 ```
 
 CI uploads the same screenshots as the `ui-screenshots` artifact on every PR.
+
+## CI
+
+Every PR runs both test suites first. Only if they pass does it build all 9
+boards. The firmware is attached to the workflow run as `firmware-<board>`, and
+all together as `all-boards`. `main` requires the **CI passed** check, which
+fails unless every job succeeded.
+
+CI has no hardware: see [hardware testing](hardware-testing.md).
 
 ## Adding a board
 
