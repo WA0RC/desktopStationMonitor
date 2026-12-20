@@ -50,6 +50,13 @@ bool parseFeed(const char* json, size_t len, Feed& out, std::string& err);
 // to epoch seconds; -1 on error.
 int64_t parseIso8601(const char* s);
 
+int64_t epochFromUtc(int year, int month, int day, int hour, int min, int sec);
+// Before this the clock hasn't been set.
+constexpr int64_t kClockValidAfter = 1735689600;  // 2025-01-01
+// Why a certificate's dates rule it out now; nullptr if they don't. An unset
+// clock can't tell, so it never rules one out.
+const char* certDateError(int64_t validFrom, int64_t validTo, int64_t now);
+
 // HTTP Date header ("Sun, 20 Dec 2026 04:10:00 GMT", RFC 7231 IMF-fixdate)
 // to epoch seconds; -1 on error. Used to set the clock when NTP is blocked.
 int64_t parseHttpDate(const char* s);

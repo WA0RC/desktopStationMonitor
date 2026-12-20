@@ -119,6 +119,18 @@ void test_ca_bundle_layout_and_damage() {
   TEST_ASSERT_FALSE(parseCertBundle(oldFormat, sizeof oldFormat, out));
 }
 
+void test_certificate_dates() {
+  const int64_t from = epochFromUtc(2026, 11, 1, 0, 0, 0), to = epochFromUtc(2027, 1, 30, 23, 59, 59);
+  TEST_ASSERT_EQUAL_INT64(parseIso8601("2027-01-30T23:59:59Z"), to);
+  TEST_ASSERT_NULL(certDateError(from, to, from));
+  TEST_ASSERT_NULL(certDateError(from, to, to));
+  TEST_ASSERT_EQUAL_STRING("certificate expired", certDateError(from, to, to + 1));
+  TEST_ASSERT_NOT_NULL(certDateError(from, to, from - 1));
+  TEST_ASSERT_NULL(certDateError(from, to, 12));  // clock not set
+  // Past 2038: must not wrap.
+  TEST_ASSERT_NULL(certDateError(from, epochFromUtc(2049, 12, 31, 0, 0, 0), epochFromUtc(2045, 1, 1, 0, 0, 0)));
+}
+
 void test_feed_states_and_unknown() {
   const char* j =
       "{\"stations\":{\"A\":{\"state\":\"degraded\"},\"B\":{\"state\":\"off_air\"},"
@@ -625,6 +637,7 @@ int main() {
   RUN_TEST(test_feed_live_sample);
   RUN_TEST(test_builtin_ca_bundle_is_valid);
   RUN_TEST(test_ca_bundle_layout_and_damage);
+  RUN_TEST(test_certificate_dates);
   RUN_TEST(test_feed_station_details);
   RUN_TEST(test_feed_malformed_info_is_skipped);
   RUN_TEST(test_feed_info_limits);

@@ -53,7 +53,7 @@ CI has no hardware: see [hardware testing](hardware-testing.md).
 | `state`, `detail` | Badge and text on both screens. |
 | `dashboard` | Detail screen: QR code and address. `http(s)` only, up to 128 characters. |
 | `reason` | Detail screen: why the status is unavailable. Optional. |
-| `info` | Detail screen: extra rows. Optional; the feed doesn't send it yet (issue #9). |
+| `info` | Detail screen: extra rows. Optional. |
 
 ```json
 "info": [

@@ -51,6 +51,18 @@ void readInfo(JsonVariantConst v, std::vector<StationInfo>& out) {
 
 }  // namespace
 
+int64_t epochFromUtc(int year, int month, int day, int hour, int min, int sec) {
+  return daysFromCivil(year, static_cast<unsigned>(month), static_cast<unsigned>(day)) * 86400 + hour * 3600 +
+         min * 60 + sec;
+}
+
+const char* certDateError(int64_t validFrom, int64_t validTo, int64_t now) {
+  if (now <= kClockValidAfter) return nullptr;
+  if (now > validTo) return "certificate expired";
+  if (now < validFrom) return "certificate not valid yet (clock wrong?)";
+  return nullptr;
+}
+
 int64_t parseIso8601(const char* s) {
   if (!s) return -1;
   int y, mo, d, h, mi, se;
@@ -82,7 +94,7 @@ int64_t parseIso8601(const char* s) {
     return -1;  // no zone: refuse to guess
   }
   if (*p != '\0') return -1;
-  return daysFromCivil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se - offset;
+  return epochFromUtc(y, mo, d, h, mi, se) - offset;
 }
 
 int64_t parseHttpDate(const char* s) {
@@ -97,7 +109,7 @@ int64_t parseHttpDate(const char* s) {
   for (int i = 0; i < 12; ++i)
     if (std::strcmp(mon, kMon[i]) == 0) m = i + 1;
   if (m < 0 || d < 1 || d > 31 || y < 1970 || h > 23 || mi > 59 || se > 60) return -1;
-  return daysFromCivil(y, m, d) * 86400 + h * 3600 + mi * 60 + se;
+  return epochFromUtc(y, m, d, h, mi, se);
 }
 
 bool parseFeed(const char* json, size_t len, Feed& out, std::string& err) {

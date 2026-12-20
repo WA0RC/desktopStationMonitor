@@ -67,4 +67,4 @@ a CA outside that list, put the root certificate(s) in PEM form at
 
 The clock comes from NTP. Guest networks often block NTP, so if it hasn't
 synced 15 s after Wi-Fi connects, the device reads the `Date` header from
-`http://wa0rc.org/` instead (needed before HTTPS certificates can be checked).
+`http://wa0rc.org/` instead (needed to check that HTTPS certificates haven't expired).

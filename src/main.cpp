@@ -32,7 +32,6 @@ namespace {
 
 constexpr const char* kUserAgent = "wa0rc-desk-monitor/" FW_VERSION;
 constexpr const char* kTimeProbeUrl = "http://wa0rc.org/";
-constexpr int64_t kClockValidAfter = 1735689600;  // 2025-01-01
 constexpr uint32_t kNtpGraceMs = 15000;
 constexpr uint32_t kShiftEveryMs = 3600000;
 constexpr uint32_t kAutoSetupAfterMs = 120000;
@@ -98,7 +97,7 @@ const char* resetReasonText(esp_reset_reason_t r) {
   }
 }
 
-bool clockValid() { return time(nullptr) > kClockValidAfter; }
+bool clockValid() { return time(nullptr) > sdm::kClockValidAfter; }
 
 uint32_t tickCb() { return millis(); }
 
@@ -202,7 +201,7 @@ std::string scheduleText() {
 }
 
 std::string localClock(int64_t epoch, bool seconds) {
-  if (epoch < kClockValidAfter) return "";
+  if (epoch < sdm::kClockValidAfter) return "";
   time_t t = static_cast<time_t>(epoch);
   struct tm tm {};
   localtime_r(&t, &tm);
@@ -265,7 +264,7 @@ void handleFetchResult() {
     if (r.ok && !clockValid()) setClock(r.dateEpoch);
     return;
   }
-  if (!clockValid() && r.dateEpoch > kClockValidAfter) setClock(r.dateEpoch);
+  if (!clockValid() && r.dateEpoch > sdm::kClockValidAfter) setClock(r.dateEpoch);
   std::string err = r.error;
   if (r.ok) {
     sdm::Feed f;
