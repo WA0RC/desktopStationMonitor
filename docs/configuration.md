@@ -46,6 +46,17 @@ See [`config.example.json`](../config.example.json).
 | `touch` | (none) | Touch calibration written by the calibration screen. Delete it to recalibrate. |
 | `stations` | 3 WA0RC stations | Display order and the mode label shown under each call sign. Stations in the feed but not listed here appear last. |
 
+## SD card
+
+- **Filesystem:** FAT32 (or FAT16). Cards over 32 GB usually ship as **exFAT**, which these boards can't read. The card is then ignored and settings live only in internal memory.
+- **Format on the device:** Settings → SD card shows the card type, size, filesystem, space used, and whether `config.json` is present.
+  - **Format SD card** opens a warning dialog with the card size and how many files will be lost.
+  - To erase, press and **hold the red button for 3 seconds**; letting go early resets the hold. Cancel, tapping outside the dialog, 30 s without a touch, or the screen turning off all cancel it.
+  - Before erasing, the current settings are saved to internal memory. Afterwards they're written back to the card and read back to check them.
+  - Cards up to 2 GB are formatted as FAT16, larger ones as FAT32, as one partition. Everything else on the card is lost.
+- **Firmware update waiting:** if `/wa0rc/firmware.bin` is on the card, formatting is refused until the update has been installed (restart) or the file has been removed.
+- **No write-protect check:** microSD cards have no write-protect switch the board can read. A locked full-size adapter shows up as a format error.
+
 ## Extra trusted certificates
 
 The firmware trusts the root CAs Cloudflare uses for wa0rc.org (Google Trust

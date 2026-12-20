@@ -20,6 +20,10 @@ bool save(const sdm::Config& cfg, std::string& error);
 
 const char* sourceText(Source s);
 
+// Re-reads the SD file and checks it matches `cfg` (same rev). For use after
+// formatting the card.
+bool verifySd(const sdm::Config& cfg, std::string& error);
+
 // Optional extra trust anchors from /wa0rc/ca.pem (empty if none).
 std::string readExtraCa();
 

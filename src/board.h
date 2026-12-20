@@ -3,7 +3,10 @@
 #pragma once
 #include <cstdint>
 
+#include <string>
+
 #include "config.h"
+#include "sd_status.h"
 
 namespace board {
 
@@ -15,6 +18,12 @@ const char* name();
 // Mount storage first (config may change display options), then the display.
 bool sdBegin();
 bool sdMounted();
+// Card status for the SD card screen. Probes an unmountable card (exFAT,
+// NTFS, corrupt) so it can still be formatted. Mounts again if it can.
+void sdInfo(sdm::SdStatus& out);
+// Erases the card: one MBR partition, FAT32 (FAT16 up to 2 GB), then
+// remounts it. Blocking (seconds to a minute); call from a worker task.
+bool sdFormat(std::string& error);
 void displayBegin(const sdm::DisplayCfg& cfg);
 void setRotation(int rotation);
 int width();   // current rotation
