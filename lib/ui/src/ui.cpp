@@ -111,8 +111,15 @@ Layout makeLayout(int w, int h) {
   L.w = w;
   L.h = h;
   L.portrait = h > w;
-  const bool large = std::min(w, h) >= 400;
-  if (large) {
+  const bool large = std::min(w, h) >= 400;               // 4.0" 480x480
+  const bool medium = !large && std::min(w, h) >= 300;    // 3.5" 320x480
+  if (medium) {
+    L.f = {&lv_font_montserrat_14, &lv_font_montserrat_16, &lv_font_montserrat_24, &lv_font_montserrat_28};
+    L.top = 38;
+    L.bottom = 56;
+    L.pad = 6;
+    L.badgeW = 104;
+  } else if (large) {
     L.f = {&lv_font_montserrat_16, &lv_font_montserrat_20, &lv_font_montserrat_28, &lv_font_montserrat_28};
     L.top = 48;
     L.bottom = 72;
@@ -401,8 +408,8 @@ void buildMain() {
   lv_obj_set_pos(bot, 0, L.h - L.bottom);
   lv_obj_set_style_bg_color(bot, c(kBar), 0);
   lv_obj_set_style_bg_opa(bot, LV_OPA_COVER, 0);
-  const bool large = std::min(L.w, L.h) >= 400;
-  const int btnW = large ? 150 : (L.portrait ? 76 : 92);
+  const int minSide = std::min(L.w, L.h);
+  const int btnW = minSide >= 400 ? 150 : (minSide >= 300 ? 124 : (L.portrait ? 76 : 92));
   lv_obj_t* textCol = plain(bot);
   lv_obj_set_size(textCol, L.w - btnW - 3 * L.pad - 2, L.bottom);
   lv_obj_set_pos(textCol, L.pad + 2, 0);
@@ -496,14 +503,11 @@ void buildSettings() {
   lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW_WRAP);
   lv_obj_set_style_pad_column(btns, L.pad + 2, 0);
   lv_obj_set_style_pad_row(btns, L.pad + 2, 0);
-  // CYD sizes: one full-width button per row (text clips otherwise). Wide: buttons grow to fill each row.
+  // One full-width button per row: side by side, the labels clip. Wide: buttons grow to fill each row.
   lv_obj_t* bs[3] = {textButton(btns, LV_SYMBOL_WIFI " Wi-Fi setup", L.f.body, onWifiSetup),
                      textButton(btns, LV_SYMBOL_LOOP " Rotate", L.f.body, onRotate),
                      textButton(btns, LV_SYMBOL_EDIT " Calibrate touch", L.f.body, onCalibrate)};
-  for (lv_obj_t* b : bs) {
-    if (L.w <= 320) lv_obj_set_width(b, lv_pct(100));
-    else lv_obj_set_flex_grow(b, 1);
-  }
+  for (lv_obj_t* b : bs) lv_obj_set_width(b, lv_pct(100));
 
   S.settingsInfo = label(body, L.f.small, kText, "");
   lv_obj_set_width(S.settingsInfo, contentW);
@@ -732,7 +736,7 @@ void update(const Model& m) {
 
   // Bottom bar.
   // Narrow layouts get shorter wording so each line fits without wrapping.
-  const bool narrow = L.w < 300;
+  const bool narrow = L.w < 340;  // all portrait CYD layouts but the 4.0" square
   const bool overlayShown = !(m.haveData && !m.stale);
   std::string up;
   if (!m.haveData) {

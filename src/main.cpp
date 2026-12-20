@@ -384,6 +384,11 @@ void setup() {
   fetcher::begin(caPem.c_str(), kUserAgent);
   wifimgr::begin(&cfg);
 
+  if (!cfg.touch.valid && !board::touchNeedsCalibration()) {
+    cfg.touch.valid = true;  // capacitive: raw = panel pixels
+    cfg.touch.a = 1;
+    cfg.touch.e = 1;
+  }
   if (!cfg.touch.valid || board::bootButtonHeld()) ui::showCalibration();
   else if (cfg.wifi.empty()) ui::showWifiSetup();
   pushModel();

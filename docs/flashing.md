@@ -2,10 +2,16 @@
 
 ## Which build?
 
-| Board | Build | Panel |
-|---|---|---|
-| ESP32-2432S028R CYD, one USB port (micro-USB or USB-C) | `cyd` | ILI9341 |
-| CYD with two USB ports (micro-USB + USB-C) | `cyd2usb` | ST7789 |
+See [boards.md](boards.md) for the full catalog. In short:
+
+| Board | Build |
+|---|---|
+| 2.4" ESP32-2432S024R / C | `cyd24r` / `cyd24c` |
+| 2.8" ESP32-2432S028R, one USB port (micro-USB or USB-C) | `cyd` |
+| 2.8" CYD with two USB ports (micro-USB + USB-C) | `cyd2usb` |
+| 3.2" ESP32-2432S032R / C | `cyd32r` / `cyd32c` |
+| 3.5" ESP32-3248S035R / C | `cyd35r` / `cyd35c` |
+| 4.0" ESP32-4848S040C (ESP32-S3) | `cyd40c` (flash with `--chip esp32s3`) |
 
 If the picture looks like a photo negative, set `"invert": true` in
 `config.json`; if red and blue are swapped, set `"bgr": true`. If it stays
@@ -18,7 +24,7 @@ every build.
 
 - **Browser:** open <https://espressif.github.io/esptool-js/> in Chrome or Edge,
   connect, add `factory.bin` at address `0x0`, Program.
-- **esptool:** `esptool --chip esp32 write-flash 0x0 factory.bin`
+- **esptool:** `esptool --chip esp32 write-flash 0x0 factory.bin` (`--chip esp32s3` for the 4.0")
 - **From source:** `pio run -e cyd -t upload`
 
 If the board doesn't enter download mode, hold **BOOT**, tap **RST**, release
