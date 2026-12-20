@@ -4,6 +4,9 @@
 #include <Preferences.h>
 #include <SD.h>
 
+#include <cerrno>
+#include <cstring>
+
 #include "board.h"
 
 namespace store {
@@ -29,12 +32,12 @@ bool readFile(const char* path, std::string& out) {
   return true;
 }
 
-bool writeFileAtomic(const char* path, const std::string& data) {
+bool tryWriteFile(const char* path, const std::string& data) {
   if (!SD.exists(kDir)) SD.mkdir(kDir);
   const std::string tmp = std::string(path) + ".tmp";
   File f = SD.open(tmp.c_str(), FILE_WRITE);
   if (!f) {
-    Serial.printf("config: can't open %s for writing\n", tmp.c_str());
+    Serial.printf("config: can't open %s for writing (errno %d: %s)\n", tmp.c_str(), errno, strerror(errno));
     return false;
   }
   const size_t w = f.write(reinterpret_cast<const uint8_t*>(data.data()), data.size());
@@ -44,6 +47,14 @@ bool writeFileAtomic(const char* path, const std::string& data) {
   const bool ok = SD.rename(tmp.c_str(), path);
   if (!ok) Serial.printf("config: rename %s -> %s failed\n", tmp.c_str(), path);
   return ok;
+}
+
+// The card can stop answering after boot; a fresh mount recovers it.
+bool writeFileAtomic(const char* path, const std::string& data) {
+  if (tryWriteFile(path, data)) return true;
+  const bool mounted = board::sdRemount();
+  Serial.printf("config: SD remount %s\n", mounted ? "ok, retrying the write" : "failed");
+  return mounted && tryWriteFile(path, data);
 }
 
 bool readNvs(std::string& out) {

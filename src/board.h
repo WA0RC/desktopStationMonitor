@@ -15,6 +15,7 @@ const char* name();
 // Mount storage first (config may change display options), then the display.
 bool sdBegin();
 bool sdMounted();
+bool sdRemount();  // after an I/O error
 void displayBegin(const sdm::DisplayCfg& cfg);
 void setRotation(int rotation);
 int width();   // current rotation

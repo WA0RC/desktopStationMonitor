@@ -255,6 +255,10 @@ bool sdBegin() {
 #endif
 }
 bool sdMounted() { return sdOk; }
+bool sdRemount() {
+  SD.end();
+  return sdMount();
+}
 
 void displayBegin(const sdm::DisplayCfg& cfg) {
 #if defined(SDM_LED_R)
