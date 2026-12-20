@@ -1,6 +1,7 @@
 // HTTPS fetches on a background task, so the UI keeps running during the TLS
 // handshake. One request at a time.
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -14,8 +15,9 @@ struct Result {
   int64_t dateEpoch = -1;  // from the Date header, -1 if absent
 };
 
-// caPem must stay valid for the program's lifetime.
-void begin(const char* caPem, const char* userAgent);
+// caBundle is in ESP-IDF's certificate bundle format and must stay valid for
+// the program's lifetime (see ca_store.h).
+void begin(const uint8_t* caBundle, size_t caBundleSize, const char* userAgent);
 bool busy();
 // Starts a GET of an https:// URL with certificate checking. False if busy.
 bool startGet(const std::string& url);

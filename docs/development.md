@@ -74,4 +74,4 @@ needs its own board file and a config bridge (issue #1, C6).
 
 ## Root certificates
 
-`include/ca_bundle.h` is generated: `pip install certifi && python3 tools/gen_ca_bundle.py`.
+`include/ca_bundle.h` is generated: `pip install certifi cryptography && python3 tools/gen_ca_bundle.py`.

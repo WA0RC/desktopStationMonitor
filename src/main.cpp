@@ -11,7 +11,7 @@
 #include <ctime>
 
 #include "board.h"
-#include "ca_bundle.h"
+#include "ca_store.h"
 #include "config.h"
 #include "config_store.h"
 #include "feed.h"
@@ -37,14 +37,13 @@ constexpr uint32_t kNtpGraceMs = 15000;
 constexpr uint32_t kShiftEveryMs = 3600000;
 constexpr uint32_t kAutoSetupAfterMs = 120000;
 constexpr uint32_t kSetupIdleMs = 180000;  // setup screens fall back to the main screen
-constexpr int kBufLines = 20;
+constexpr int kBufPixels = 480 * 10;  // same RAM cost on every board; 10 lines of the widest screen
 
 enum class Inflight { None, Feed, TimeProbe };
 
 sdm::Config cfg;
 std::vector<sdm::ConfigError> cfgErrors;
 store::Source cfgSource = store::Source::Defaults;
-std::string caPem;  // only used when the SD card adds a CA
 
 sdm::Poller poller;
 Inflight inflight = Inflight::None;
@@ -309,7 +308,7 @@ void networkTick() {
     // Still no clock: try anyway; the TLS error will say why it failed.
   }
   if (poller.due(now) && fetcher::startGet(cfg.feedUrl)) {
-    Serial.printf("fetch start: free heap %u, largest block %u\n", (unsigned)ESP.getFreeHeap(),
+    Serial.printf("fetch start: free heap %u, largest block %u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     poller.started(now);
     inflight = Inflight::Feed;
@@ -465,7 +464,7 @@ void setup() {
   Serial.printf("\nWA0RC desk monitor %s (%s) on %s\n", FW_VERSION, FW_BUILD, board::name());
   resetReason = resetReasonText(esp_reset_reason());
   Serial.printf("reset reason: %s, free heap %u, largest block %u\n", resetReason,
-                (unsigned)ESP.getFreeHeap(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
 
   const bool sd = board::sdBegin();
   cfgSource = store::load(cfg, cfgErrors);
@@ -482,9 +481,8 @@ void setup() {
   lv_init();
   lv_tick_set_cb(tickCb);
   disp = lv_display_create(board::width(), board::height());
-  const int maxW = std::max(board::nativeWidth(), board::nativeHeight());
   // One buffer: flushCb is synchronous, so a second one would only cost heap.
-  static std::vector<uint16_t> buf(maxW * kBufLines);
+  static std::vector<uint16_t> buf(kBufPixels);
   lv_display_set_buffers(disp, buf.data(), nullptr, buf.size() * 2, LV_DISPLAY_RENDER_MODE_PARTIAL);
   lv_display_set_flush_cb(disp, flushCb);
   lv_indev_t* touch = lv_indev_create();
@@ -495,16 +493,8 @@ void setup() {
            callbacks());
 
   poller.setInterval(static_cast<uint32_t>(cfg.pollSeconds) * 1000);
-  // The built-in bundle stays in flash: a RAM copy (17 KB) starves the TLS handshake.
-  const char* ca = kCaBundle;
-  const std::string extraCa = store::readExtraCa();
-  if (!extraCa.empty()) {
-    caPem.reserve(sizeof kCaBundle + extraCa.size());
-    caPem = kCaBundle;
-    caPem += extraCa;
-    ca = caPem.c_str();
-  }
-  fetcher::begin(ca, kUserAgent);
+  castore::begin(store::readExtraCa());
+  fetcher::begin(castore::data(), castore::size(), kUserAgent);
   wifimgr::begin(&cfg);
 
   if (!cfg.touch.valid && !board::touchNeedsCalibration()) {
