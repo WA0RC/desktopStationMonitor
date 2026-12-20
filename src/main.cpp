@@ -113,6 +113,10 @@ void saveConfig() {
   if (formatting) return;  // the card is being erased; saved again afterwards
   std::string err;
   ++cfg.rev;
+  // Settings lists only the outcome of the latest save.
+  cfgErrors.erase(std::remove_if(cfgErrors.begin(), cfgErrors.end(),
+                                 [](const sdm::ConfigError& e) { return e.field == "save"; }),
+                  cfgErrors.end());
   if (!store::save(cfg, err)) {
     Serial.printf("config save: %s\n", err.c_str());
     cfgErrors.push_back({"save", err});

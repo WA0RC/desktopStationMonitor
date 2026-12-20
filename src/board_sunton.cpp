@@ -202,6 +202,7 @@ SPIClass sdSpi(FSPI);
 SPIClass sdSpi(VSPI);
 #endif
 bool sdOk = false;
+bool sdSeen = false;  // a card has been mounted since boot
 
 #if SDM_TOUCH == SDM_TOUCH_XPT2046_OWN
 // ---- XPT2046 on its own pins (2.8" boards), bit-banged: no free SPI host ----
@@ -246,7 +247,17 @@ bool sdMount() {
     sdSpiStarted = true;
   }
   sdOk = SD.begin(SDM_SD_CS, sdSpi, kSdHz);
+  sdSeen |= sdOk;
   return sdOk;
+}
+
+// Mount from scratch, including the SPI bus: a plain SD remount can't recover a
+// bus whose pins or registers were changed by someone else.
+bool sdRestart() {
+  SD.end();
+  sdSpi.end();
+  sdSpiStarted = false;
+  return sdMount();
 }
 
 const char* cardTypeName(sdcard_type_t t) {
@@ -288,10 +299,8 @@ bool sdBegin() {
 #endif
 }
 bool sdMounted() { return sdOk; }
-bool sdRemount() {
-  SD.end();
-  return sdMount();
-}
+bool sdLost() { return sdSeen && !sdOk; }
+bool sdRemount() { return sdRestart(); }
 
 void sdInfo(sdm::SdStatus& out) {
   out = sdm::SdStatus{};
@@ -415,6 +424,12 @@ void displayBegin(const sdm::DisplayCfg& cfg) {
 #endif
   lcd.configure(cfg);
   lcd.init();
+#if SDM_PANEL != SDM_PANEL_ST7701_RGB
+  // LovyanGFX 1.3.1 on Arduino core 4 takes SPI2 for Arduino's default bus and
+  // calls SPI.begin() with the display pins. That object is really SPI3, the SD
+  // card's bus, so the card stops answering until its bus is restarted.
+  if (sdOk && !sdRestart()) Serial.println("SD: lost after display init");
+#endif
   lcd.setRotation(cfg.rotation & 3);
   lcd.setBrightness(cfg.brightness);
   lcd.fillScreen(TFT_BLACK);

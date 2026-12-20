@@ -127,7 +127,8 @@ bool save(const sdm::Config& cfgIn, std::string& error) {
   const std::string text = sdm::serializeConfig(cfg);
   bool ok = writeNvs(text);
   if (!ok) error = "internal memory write failed";
-  if (board::sdMounted() && !writeFileAtomic(kConfigPath, text)) {
+  // A lost card is tried again on every save, and never reported as saved.
+  if ((board::sdMounted() || board::sdLost()) && !writeFileAtomic(kConfigPath, text)) {
     ok = false;
     error = "SD card write failed";
   }

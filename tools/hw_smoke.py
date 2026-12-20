@@ -17,7 +17,7 @@ BAD = [
     (r"Guru Meditation|Backtrace:|abort\(\) was called|assert failed|stack overflow", "crash"),
     (r"reset reason: (CRASH|BROWNOUT)", "reset after a crash or power dip"),
     (r"feed failed", "feed fetch failed"),
-    (r"SD card write failed|SD remount failed|can't open /wa0rc", "SD card write failed"),
+    (r"SD card write failed|SD remount failed|SD: lost|can't open /wa0rc", "SD card write failed"),
 ]
 
 
@@ -57,9 +57,10 @@ def read_board(port, seconds):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", default="/dev/ttyUSB0")
-    ap.add_argument("--seconds", type=float, default=150, help="give up after this long")
+    ap.add_argument("--seconds", type=float, default=None, help="give up after this long (default: 75 per fetch)")
     ap.add_argument("--fetches", type=int, default=2, help="good fetches needed to pass")
     a = ap.parse_args()
+    a.seconds = a.seconds or 75 * a.fetches
     problems, boots, fetches = check(read_board(a.port, a.seconds), a.fetches)
     if not boots:
         problems.append("no boot message (wrong port, or not this firmware?)")

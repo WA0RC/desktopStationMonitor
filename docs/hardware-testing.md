@@ -22,6 +22,9 @@ pio run -e cyd2usb -t upload
 ~/.platformio/penv/bin/python tools/hw_smoke.py
 ```
 
+For a release, or a change to Wi-Fi, fetching or memory use, run it for an hour:
+`tools/hw_smoke.py --fetches 60`.
+
 It restarts the board and passes after two good feed fetches. It fails on a
 crash, an unexpected restart, a failed fetch or an SD card write error.
 
