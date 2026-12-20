@@ -130,7 +130,7 @@ Layout makeLayout(int w, int h) {
 lv_obj_t* plain(lv_obj_t* parent) {
   lv_obj_t* o = lv_obj_create(parent);
   lv_obj_remove_style_all(o);
-  lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_scrollable(o, false);
   return o;
 }
 
@@ -170,11 +170,46 @@ lv_obj_t* textButton(lv_obj_t* parent, const char* text, const lv_font_t* f, lv_
   return b;
 }
 
+// Scrollable list built from a flex column (lv_list is deprecated in LVGL 9.6).
+lv_obj_t* listCreate(lv_obj_t* parent) {
+  lv_obj_t* l = lv_obj_create(parent);
+  lv_obj_remove_style_all(l);
+  lv_obj_set_flex_flow(l, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_scroll_dir(l, LV_DIR_VER);
+  lv_obj_set_style_pad_row(l, 3, 0);
+  return l;
+}
+
+void listAddText(lv_obj_t* list, const char* text) {
+  lv_obj_t* t = label(list, S.L.f.small, kMuted, text);
+  lv_obj_set_style_pad_top(t, 4, 0);
+  lv_obj_set_style_pad_left(t, 4, 0);
+}
+
+lv_obj_t* listAddButton(lv_obj_t* list, const char* icon, const char* text) {
+  const Layout& L = S.L;
+  lv_obj_t* b = lv_button_create(list);
+  lv_obj_set_size(b, lv_pct(100), L.top + 6);
+  lv_obj_set_style_bg_color(b, c(kRow), 0);
+  lv_obj_set_style_bg_color(b, c(0x2A3440), LV_STATE_PRESSED);
+  lv_obj_set_style_radius(b, 6, 0);
+  lv_obj_set_style_shadow_width(b, 0, 0);
+  lv_obj_set_style_pad_hor(b, 8, 0);
+  lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(b, 8, 0);
+  label(b, L.f.body, kMuted, icon);
+  lv_obj_t* t = label(b, L.f.body, kText, text);
+  lv_obj_set_flex_grow(t, 1);
+  lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+  return b;
+}
+
 lv_obj_t* screen() {
   lv_obj_t* s = lv_obj_create(nullptr);
   lv_obj_set_style_bg_color(s, c(kBg), 0);
   lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
-  lv_obj_remove_flag(s, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_scrollable(s, false);
   return s;
 }
 
@@ -219,8 +254,8 @@ void startConnect(const std::string& ssid, const std::string& password) {
   char b[96];
   std::snprintf(b, sizeof b, "Connecting to %s...", ssid.c_str());
   lv_label_set_text(S.connectingText, b);
-  lv_obj_remove_flag(S.connectingSpinner, LV_OBJ_FLAG_HIDDEN);
-  lv_obj_add_flag(S.connectingBtn, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_set_hidden(S.connectingSpinner, false);
+  lv_obj_set_hidden(S.connectingBtn, true);
   lv_screen_load(S.connecting);
   if (S.cb.wifiConnect) S.cb.wifiConnect(ssid, password);
 }
@@ -319,7 +354,7 @@ void buildMain() {
   lv_label_set_long_mode(S.ssid, LV_LABEL_LONG_DOT);
   lv_obj_set_flex_grow(S.ssid, 1);
   S.warn = label(top, L.f.body, kWarn, LV_SYMBOL_WARNING);
-  lv_obj_add_flag(S.warn, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_set_hidden(S.warn, true);
   iconButton(top, LV_SYMBOL_LOOP, L.top - 6, onRotate);
   iconButton(top, LV_SYMBOL_SETTINGS, L.top - 6, onSettings);
 
@@ -458,14 +493,11 @@ void buildWifi() {
   lv_obj_align(rs, LV_ALIGN_RIGHT_MID, -3, 0);
   S.wifiStatus = label(S.wifi, L.f.small, kMuted, "");
   lv_obj_set_pos(S.wifiStatus, L.pad + 4, L.top + 4);
-  S.wifiList = lv_list_create(S.wifi);
+  S.wifiList = listCreate(S.wifi);
   const int listTop = L.top + 22;
   lv_obj_set_size(S.wifiList, L.w, L.h - listTop);
   lv_obj_set_pos(S.wifiList, 0, listTop);
-  lv_obj_set_style_bg_color(S.wifiList, c(kBg), 0);
-  lv_obj_set_style_border_width(S.wifiList, 0, 0);
-  lv_obj_set_style_radius(S.wifiList, 0, 0);
-  lv_obj_set_style_pad_all(S.wifiList, 2, 0);
+  lv_obj_set_style_pad_all(S.wifiList, L.pad, 0);
 
   // Password entry.
   S.pass = screen();
@@ -500,7 +532,7 @@ void buildWifi() {
   lv_obj_set_style_text_align(S.connectingText, LV_TEXT_ALIGN_CENTER, 0);
   S.connectingBtn = textButton(S.connecting, "OK", L.f.body, onConnectDone);
   lv_obj_set_width(S.connectingBtn, 100);
-  lv_obj_add_flag(S.connectingBtn, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_set_hidden(S.connectingBtn, true);
 }
 
 void buildCalibration() {
@@ -615,8 +647,8 @@ void update(const Model& m) {
   const uint32_t barOn = bars >= 2 ? 0x4CC26A : kWarn;
   for (int i = 0; i < 4; ++i) lv_obj_set_style_bg_color(S.bars[i], c(i < bars ? barOn : 0x3A444F), 0);
   lv_obj_set_style_text_color(S.wifiIcon, c(m.wifi == WifiState::Connected ? kText : kBad), 0);
-  if (m.configErrors.empty()) lv_obj_add_flag(S.warn, LV_OBJ_FLAG_HIDDEN);
-  else lv_obj_remove_flag(S.warn, LV_OBJ_FLAG_HIDDEN);
+  if (m.configErrors.empty()) lv_obj_set_hidden(S.warn, true);
+  else lv_obj_set_hidden(S.warn, false);
 
   // Stations.
   if (rowsChanged) {
@@ -647,9 +679,9 @@ void update(const Model& m) {
 
   // Overlay: shown when the data can't be trusted.
   if (m.haveData && !m.stale) {
-    lv_obj_add_flag(S.overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(S.overlay, true);
   } else {
-    lv_obj_remove_flag(S.overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(S.overlay, false);
     std::string text;
     if (m.wifi == WifiState::NotConfigured) {
       lv_label_set_text(S.overlayTitle, "Set up Wi-Fi");
@@ -752,19 +784,18 @@ void showScanResults(const std::vector<ScanResult>& nets, const std::vector<std:
   S.listSsids.clear();
   S.listSsids.reserve(saved.size() + nets.size());
   if (!saved.empty()) {
-    lv_list_add_text(S.wifiList, "Saved (tap " LV_SYMBOL_TRASH " to forget)");
+    listAddText(S.wifiList, "Saved (tap " LV_SYMBOL_TRASH " to forget)");
     for (const auto& s : saved) {
       S.listSsids.push_back("p" + s);
       const uintptr_t idx = S.listSsids.size() - 1;
-      lv_obj_t* b = lv_list_add_button(S.wifiList, LV_SYMBOL_OK, s.c_str());
-      lv_obj_set_style_text_font(b, L.f.body, 0);
+      lv_obj_t* b = listAddButton(S.wifiList, LV_SYMBOL_OK, s.c_str());
       lv_obj_t* del = iconButton(b, LV_SYMBOL_TRASH, L.top - 8, nullptr);
-      lv_obj_add_flag(del, LV_OBJ_FLAG_IGNORE_LAYOUT);
+      lv_obj_set_ignore_layout(del, true);
       lv_obj_align(del, LV_ALIGN_RIGHT_MID, 0, 0);
       lv_obj_add_event_cb(del, onForget, LV_EVENT_CLICKED, reinterpret_cast<void*>(idx));
     }
   }
-  lv_list_add_text(S.wifiList, "Networks in range");
+  listAddText(S.wifiList, "Networks in range");
   // Strongest first, one entry per SSID.
   std::vector<ScanResult> sorted = nets;
   std::sort(sorted.begin(), sorted.end(), [](const ScanResult& a, const ScanResult& b) { return a.rssi > b.rssi; });
@@ -776,8 +807,7 @@ void showScanResults(const std::vector<ScanResult>& nets, const std::vector<std:
     const uintptr_t idx = S.listSsids.size() - 1;
     char text[64];
     std::snprintf(text, sizeof text, "%s%s", n.ssid.c_str(), n.open ? "  (open)" : "");
-    lv_obj_t* b = lv_list_add_button(S.wifiList, n.open ? LV_SYMBOL_WIFI : LV_SYMBOL_EYE_CLOSE, text);
-    lv_obj_set_style_text_font(b, L.f.body, 0);
+    lv_obj_t* b = listAddButton(S.wifiList, n.open ? LV_SYMBOL_WIFI : LV_SYMBOL_EYE_CLOSE, text);
     lv_obj_add_event_cb(b, onNetwork, LV_EVENT_CLICKED, reinterpret_cast<void*>(idx));
   }
   char st[48];
@@ -788,8 +818,8 @@ void showScanResults(const std::vector<ScanResult>& nets, const std::vector<std:
 
 void showConnectResult(bool ok, const std::string& message) {
   S.connectOk = ok;
-  lv_obj_add_flag(S.connectingSpinner, LV_OBJ_FLAG_HIDDEN);
-  lv_obj_remove_flag(S.connectingBtn, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_set_hidden(S.connectingSpinner, true);
+  lv_obj_set_hidden(S.connectingBtn, false);
   lv_label_set_text(S.connectingText, message.c_str());
   lv_obj_set_style_text_color(S.connectingText, c(ok ? 0x4CC26A : kWarn), 0);
   if (lv_screen_active() != S.connecting) lv_screen_load(S.connecting);
