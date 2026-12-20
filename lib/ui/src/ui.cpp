@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "status.h"
+#include "tap_filter.h"
 
 namespace ui {
 
@@ -99,6 +100,7 @@ struct State {
   lv_obj_t* cal = nullptr;
   lv_obj_t* calTarget = nullptr;
   lv_obj_t* calText = nullptr;
+  lv_obj_t* calRawLabel = nullptr;
   int calStep = -1;
   sdm::Pt calRaw[3]{};
   sdm::Pt calDisp[3]{};
@@ -577,6 +579,8 @@ void buildCalibration() {
   lv_label_set_long_mode(S.calText, LV_LABEL_LONG_WRAP);
   lv_obj_set_style_text_align(S.calText, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_align(S.calText, LV_ALIGN_CENTER, 0, 0);
+  S.calRawLabel = label(S.cal, L.f.small, kMuted, "raw: -");
+  lv_obj_align(S.calRawLabel, LV_ALIGN_BOTTOM_MID, 0, -6);
   // Crosshair: two thin bars and a ring.
   S.calTarget = plain(S.cal);
   lv_obj_set_size(S.calTarget, 31, 31);
@@ -806,8 +810,27 @@ bool calibrating() { return S.calStep >= 0 && lv_screen_active() == S.cal; }
 
 bool interacting() { return S.main && lv_screen_active() != S.main; }
 
+void calibrationRaw(bool down, int rawX, int rawY) {
+  if (!S.calRawLabel) return;
+  char b[48];
+  if (down) std::snprintf(b, sizeof b, "raw: x %d  y %d", rawX, rawY);
+  else std::snprintf(b, sizeof b, "raw: not touched");
+  setText(S.calRawLabel, b);
+}
+
 void calibrationTouch(float rawX, float rawY) {
   if (!calibrating()) return;
+  // Raw readings are 12-bit; corner targets are ~1000+ apart. Closer than
+  // ~250 means the same spot was tapped twice (or the reading is stuck).
+  for (int i = 0; i < S.calStep; ++i) {
+    if (sdm::rawDist2(rawX, rawY, S.calRaw[i].x, S.calRaw[i].y) < 250.0f * 250.0f) {
+      char b[120];
+      std::snprintf(b, sizeof b, "That tap matched tap %d.\nTap the center of the NEW red cross (%d of 3)", i + 1,
+                    S.calStep + 1);
+      lv_label_set_text(S.calText, b);
+      return;
+    }
+  }
   S.calRaw[S.calStep] = {rawX, rawY};
   if (S.calStep < 2) {
     setCalStep(S.calStep + 1);
@@ -819,7 +842,7 @@ void calibrationTouch(float rawX, float rawY) {
   sdm::TouchCal cal = sdm::fitTouchCal(S.calRaw, native);
   if (!cal.valid) {
     setCalStep(0);
-    lv_label_set_text(S.calText, "Those taps didn't fit. Again:\nTap the center of the red cross (1 of 3)");
+    lv_label_set_text(S.calText, "Those taps didn't fit (all in a line?). Again:\nTap the center of the red cross (1 of 3)");
     return;
   }
   S.calStep = -1;

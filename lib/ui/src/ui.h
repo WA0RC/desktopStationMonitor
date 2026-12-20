@@ -74,8 +74,10 @@ void showCalibration(); // touch calibration; app must feed raw points
 bool calibrating();
 // True while a screen other than the main one is open (setup in progress).
 bool interacting();
-// Feed one raw touch (on release) while calibrating.
+// Feed one debounced raw tap while calibrating.
 void calibrationTouch(float rawX, float rawY);
+// Live raw reading for the calibration screen (diagnostics).
+void calibrationRaw(bool down, int rawX, int rawY);
 
 // Wi-Fi setup feedback.
 void showScanResults(const std::vector<ScanResult>& nets, const std::vector<std::string>& saved);
