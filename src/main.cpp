@@ -32,6 +32,7 @@ constexpr uint32_t kNtpGraceMs = 15000;
 constexpr uint32_t kWakeMs = 120000;
 constexpr uint32_t kShiftEveryMs = 3600000;
 constexpr uint32_t kAutoSetupAfterMs = 120000;
+constexpr uint32_t kSetupIdleMs = 180000;  // setup screens fall back to the main screen
 constexpr int kBufLines = 20;
 
 enum class Inflight { None, Feed, TimeProbe };
@@ -307,6 +308,9 @@ void uiTick() {
       ui::showConnectResult(r > 0, msg);
     }
   }
+  // Nobody touched a setup screen for a while: back to the station view.
+  if (ui::interacting() && !ui::calibrating() && !testPending && lv_display_get_inactive_time(disp) > kSetupIdleMs)
+    ui::showMain();
   // No saved network has worked since boot: offer the setup screen once.
   if (!autoSetupShown && !connectedThisBoot && !cfg.wifi.empty() && millis() > kAutoSetupAfterMs &&
       !ui::interacting()) {
