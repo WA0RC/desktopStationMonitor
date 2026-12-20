@@ -4,14 +4,55 @@
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
 #include <WiFiClient.h>
+#include <esp_crt_bundle.h>
 #include <esp_heap_caps.h>
+#include <mbedtls/ssl.h>
 #include <psa/crypto_values.h>
 
+#include <ctime>
+
 #include "feed.h"
+
+// In ESP-IDF's esp_crt_bundle.c, but not in its header.
+extern "C" int esp_crt_verify_callback(void* buf, mbedtls_x509_crt* crt, int depth, uint32_t* flags);
 
 namespace fetcher {
 
 namespace {
+
+// The prebuilt Arduino libraries are compiled without certificate date checks
+// (MBEDTLS_HAVE_TIME_DATE), so expired certificates would be accepted. This adds
+// the check for every certificate the server sends.
+const char* dateError = nullptr;  // only touched by the fetch task
+
+int64_t epoch(const mbedtls_x509_time& t) {
+  return sdm::epochFromUtc(t.year, t.mon, t.day, t.hour, t.min, t.sec);
+}
+
+int verifyWithDates(void* ctx, mbedtls_x509_crt* crt, int depth, uint32_t* flags) {
+  const int ret = esp_crt_verify_callback(ctx, crt, depth, flags);
+  // Our own roots come from the bundle as name and key only, without dates.
+  if (ret != 0 || !crt->raw.p) return ret;
+  if (const char* e = sdm::certDateError(epoch(crt->valid_from), epoch(crt->valid_to), time(nullptr))) {
+    dateError = e;
+    *flags |= MBEDTLS_X509_BADCERT_EXPIRED;  // any flag fails the handshake
+  }
+  return 0;
+}
+
+esp_err_t attachWithDates(void* conf) {
+  const esp_err_t err = esp_crt_bundle_attach(conf);
+  if (err == ESP_OK && conf) mbedtls_ssl_conf_verify(static_cast<mbedtls_ssl_config*>(conf), verifyWithDates, nullptr);
+  return err;
+}
+
+class DatedTlsClient : public NetworkClientSecure {
+ public:
+  void setRoots(const uint8_t* bundle, size_t size) {
+    setCACertBundle(bundle, size);  // checked from flash, not parsed into RAM
+    sslclient->bundle_attach_cb = attachWithDates;
+  }
+};
 
 constexpr size_t kMaxBody = 16 * 1024;
 
@@ -40,7 +81,8 @@ Result gResult;
 Result doRequest(const std::string& url, bool timeOnly) {
   Result r;
   HTTPClient http;
-  NetworkClientSecure tls;
+  DatedTlsClient tls;
+  dateError = nullptr;
   WiFiClient plain;
   const char* keys[] = {"Date"};
   http.collectHeaders(keys, 1);
@@ -52,7 +94,7 @@ Result doRequest(const std::string& url, bool timeOnly) {
   if (timeOnly) {
     begun = http.begin(plain, url.c_str());
   } else {
-    tls.setCACertBundle(gCa, gCaSize);  // checked from flash, not parsed into RAM
+    tls.setRoots(gCa, gCaSize);
     tls.setHandshakeTimeout(12);
     begun = http.begin(tls, url.c_str());
   }
@@ -86,7 +128,9 @@ Result doRequest(const std::string& url, bool timeOnly) {
   } else {
     char tlsErr[96] = {};
     const int tlsCode = timeOnly ? 0 : tls.lastError(tlsErr, sizeof tlsErr);
-    if (tlsCode == PSA_ERROR_INSUFFICIENT_MEMORY) {
+    if (tlsCode != 0 && dateError) {
+      r.error = std::string("TLS: ") + dateError;
+    } else if (tlsCode == PSA_ERROR_INSUFFICIENT_MEMORY) {
       r.error = "TLS: out of memory";
     } else if (tlsCode != 0 && tlsErr[0]) {
       r.error = std::string("TLS: ") + tlsErr;
