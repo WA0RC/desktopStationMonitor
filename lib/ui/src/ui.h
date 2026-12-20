@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "sd_status.h"
 #include "station_state.h"
 #include "touch_cal.h"
 
@@ -41,6 +42,9 @@ struct Model {
   std::string configSource;  // "SD card", "internal memory", "defaults"
   std::string scheduleText;  // "Mon-Fri 07:00-18:00"
   std::string version;
+  // SD card screen
+  sdm::SdStatus sd;
+  bool sdBusy = false;  // format running
 };
 
 struct ScanResult {
@@ -57,6 +61,8 @@ struct Callbacks {
   std::function<void(const std::string& ssid)> wifiForget;
   std::function<void(const sdm::TouchCal&)> calibrated;
   std::function<void()> calibrationStarted;
+  std::function<void()> sdRefresh;  // re-read card status, then update()
+  std::function<void()> sdFormat;   // confirmed in the modal; app shows the busy screen
 };
 
 // Builds all screens for a display of w x h. nativeW/H and rotation are needed
@@ -83,10 +89,19 @@ void calibrationRaw(bool down, int rawX, int rawY);
 void showScanResults(const std::vector<ScanResult>& nets, const std::vector<std::string>& saved);
 void showConnectResult(bool ok, const std::string& message);
 
+// SD card screen, format confirmation and result.
+void showSdCard();
+void showSdBusy();
+void showSdResult(bool ok, const std::string& message);
+void cancelSdModal();  // e.g. when the backlight turns off
+bool sdModalOpen();
+
 // Shift the main layout by a few pixels (burn-in care).
 void setShift(int dx, int dy);
 
 // For the simulator: open the password screen for `ssid`.
 void debugShowPassword(const std::string& ssid);
+// For the simulator: open the format modal with the hold bar at `progress`.
+void debugSdModal(float progress);
 
 }  // namespace ui

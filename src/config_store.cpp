@@ -138,6 +138,29 @@ bool save(const sdm::Config& cfgIn, std::string& error) {
   return ok;
 }
 
+bool verifySd(const sdm::Config& cfg, std::string& error) {
+  std::string text;
+  if (!board::sdMounted()) {
+    error = "card not mounted";
+    return false;
+  }
+  if (!readFile(kConfigPath, text)) {
+    error = "config.json missing after write";
+    return false;
+  }
+  sdm::Config back;
+  std::vector<sdm::ConfigError> errs;
+  if (!sdm::parseConfig(text.data(), text.size(), back, errs)) {
+    error = "config.json unreadable after write";
+    return false;
+  }
+  if (back.rev != cfg.rev) {
+    error = "config.json didn't match after write";
+    return false;
+  }
+  return true;
+}
+
 const char* sourceText(Source s) {
   switch (s) {
     case Source::SdCard: return "SD card (/wa0rc/config.json)";

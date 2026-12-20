@@ -6,7 +6,9 @@
 #include <ctime>
 #include <string>
 
+#include "confirm_gate.h"
 #include "config.h"
+#include "sd_status.h"
 #include "feed.h"
 #include "poller.h"
 #include "schedule.h"
@@ -351,6 +353,64 @@ void test_tap_filter_cooldown_and_noise() {
   TEST_ASSERT_EQUAL(2, taps);
 }
 
+void test_confirm_gate_needs_full_hold() {
+  ConfirmGate g;
+  TEST_ASSERT_FALSE(g.takeConfirmed(0));  // closed: nothing fires
+  g.open(1000);
+  g.holdStart(1000);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.5f, g.progress(2500));
+  TEST_ASSERT_FALSE(g.takeConfirmed(3999));
+  g.holdEnd(3999);  // let go early: progress resets
+  TEST_ASSERT_EQUAL_FLOAT(0, g.progress(4000));
+  g.holdStart(4000);
+  TEST_ASSERT_FALSE(g.takeConfirmed(6999));
+  TEST_ASSERT_TRUE(g.takeConfirmed(7000));
+  TEST_ASSERT_FALSE(g.isOpen());
+  TEST_ASSERT_FALSE(g.takeConfirmed(8000));  // fires once
+}
+
+void test_confirm_gate_single_tap_never_confirms() {
+  ConfirmGate g;
+  g.open(0);
+  for (uint32_t t = 0; t < 20000; t += 400) {  // rapid taps
+    g.holdStart(t);
+    g.holdEnd(t + 150);
+    TEST_ASSERT_FALSE(g.takeConfirmed(t + 150));
+  }
+  TEST_ASSERT_TRUE(g.isOpen());
+}
+
+void test_confirm_gate_idle_timeout() {
+  ConfirmGate g;
+  g.open(0);
+  TEST_ASSERT_FALSE(g.takeTimedOut(29999));
+  g.activity(20000);
+  TEST_ASSERT_FALSE(g.takeTimedOut(40000));
+  g.holdStart(45000);  // holding: no timeout even past 30 s idle
+  TEST_ASSERT_FALSE(g.takeTimedOut(80000));
+  g.holdEnd(46000);
+  TEST_ASSERT_FALSE(g.takeTimedOut(75999));
+  TEST_ASSERT_TRUE(g.takeTimedOut(76000));
+  TEST_ASSERT_FALSE(g.isOpen());
+  g.open(0xFFFFF000u);  // millis wrap
+  TEST_ASSERT_FALSE(g.takeTimedOut(0xFFFFF000u + 29999u));
+  TEST_ASSERT_TRUE(g.takeTimedOut(0xFFFFF000u + 30000u));
+}
+
+void test_sd_status_helpers() {
+  TEST_ASSERT_EQUAL_STRING("14.8 GB", formatBytes(15891365888ull).c_str());
+  TEST_ASSERT_EQUAL_STRING("512 MB", formatBytes(512ull * 1024 * 1024).c_str());
+  TEST_ASSERT_EQUAL_STRING("FAT16", formatTypeFor(2ull * 1024 * 1024 * 1024));
+  TEST_ASSERT_EQUAL_STRING("FAT32", formatTypeFor(64ull * 1000 * 1000 * 1000));
+  SdStatus s;
+  TEST_ASSERT_FALSE(formatBlockedReason(s).empty());  // no card
+  s.state = SdStatus::State::Unreadable;               // exFAT: allowed
+  TEST_ASSERT_TRUE(formatBlockedReason(s).empty());
+  s.state = SdStatus::State::Mounted;
+  s.firmwarePending = true;
+  TEST_ASSERT_FALSE(formatBlockedReason(s).empty());
+}
+
 // ---- config --------------------------------------------------------------------
 
 void test_config_defaults_roundtrip() {
@@ -451,6 +511,10 @@ int main() {
   RUN_TEST(test_rotation_matches_lovyangfx);
   RUN_TEST(test_tap_filter_debounces_flicker);
   RUN_TEST(test_tap_filter_cooldown_and_noise);
+  RUN_TEST(test_confirm_gate_needs_full_hold);
+  RUN_TEST(test_confirm_gate_single_tap_never_confirms);
+  RUN_TEST(test_confirm_gate_idle_timeout);
+  RUN_TEST(test_sd_status_helpers);
   RUN_TEST(test_config_defaults_roundtrip);
   RUN_TEST(test_config_full_and_errors);
   RUN_TEST(test_config_bad_json_keeps_cfg);

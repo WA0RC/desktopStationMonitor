@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "confirm_gate.h"
 #include "status.h"
 #include "tap_filter.h"
 
@@ -95,6 +96,21 @@ struct State {
   bool connectOk = false;
   std::string pendingSsid;
   std::vector<std::string> listSsids;  // owned strings for list event user data
+
+  // SD card
+  lv_obj_t* sd = nullptr;
+  lv_obj_t* sdInfo = nullptr;
+  lv_obj_t* sdNote = nullptr;
+  lv_obj_t* sdResult = nullptr;
+  lv_obj_t* sdFormatBtn = nullptr;
+  lv_obj_t* sdModal = nullptr;  // full-screen dim overlay
+  lv_obj_t* sdModalText = nullptr;
+  lv_obj_t* sdHoldBar = nullptr;
+  lv_obj_t* sdHoldLabel = nullptr;
+  lv_obj_t* sdBusy = nullptr;
+  lv_timer_t* sdTimer = nullptr;
+  sdm::ConfirmGate gate;
+  float debugProgress = -1;
 
   // calibration
   lv_obj_t* cal = nullptr;
@@ -260,6 +276,78 @@ void onSettings(lv_event_t*) { showSettings(); }
 void onBackToMain(lv_event_t*) { showMain(); }
 void onWifiSetup(lv_event_t*) { showWifiSetup(); }
 void onCalibrate(lv_event_t*) { showCalibration(); }
+void onSdCard(lv_event_t*) { showSdCard(); }
+void onSdRefresh(lv_event_t*) {
+  setText(S.sdResult, "");
+  if (S.cb.sdRefresh) S.cb.sdRefresh();
+}
+
+void sdModalShow(bool show) {
+  if (!S.sdModal) return;
+  lv_obj_set_hidden(S.sdModal, !show);
+  if (show) {
+    S.gate.open(lv_tick_get());
+    lv_bar_set_value(S.sdHoldBar, 0, LV_ANIM_OFF);
+  } else {
+    S.gate.close();
+    S.debugProgress = -1;
+  }
+}
+
+void onFormatBtn(lv_event_t*) {
+  if (S.model.sdBusy || !sdm::formatBlockedReason(S.model.sd).empty()) return;
+  const sdm::SdStatus& sd = S.model.sd;
+  std::string t = "Size: " + sdm::formatBytes(sd.cardBytes) + " (" + sd.cardType + ")\n";
+  if (sd.state == sdm::SdStatus::State::Mounted) {
+    t += "Holds " + std::to_string(sd.entries) + (sd.entriesCapped ? "+" : "") + " files and folders.\n";
+  } else {
+    t += "Its contents can't be read (not FAT: exFAT, NTFS or damaged).\n";
+  }
+  t += "Everything on it will be erased. This can't be undone.\n";
+  t += "Settings (Wi-Fi, touch, schedule) are kept and written back.\n";
+  t += std::string("New format: ") + sdm::formatTypeFor(sd.cardBytes) + ".";
+  setText(S.sdModalText, t.c_str());
+  setText(S.sdHoldLabel, "Hold to erase");
+  sdModalShow(true);
+}
+
+void onModalCancel(lv_event_t*) { sdModalShow(false); }
+
+void onModalOverlay(lv_event_t* e) {
+  // Only a tap on the dimmed background itself cancels.
+  if (lv_event_get_target(e) == S.sdModal) sdModalShow(false);
+}
+
+void onModalActivity(lv_event_t*) { S.gate.activity(lv_tick_get()); }
+
+void onEraseHold(lv_event_t* e) {
+  const lv_event_code_t code = lv_event_get_code(e);
+  const uint32_t now = lv_tick_get();
+  if (code == LV_EVENT_PRESSED) S.gate.holdStart(now);
+  else S.gate.holdEnd(now);  // RELEASED / PRESS_LOST
+}
+
+void sdTimerCb(lv_timer_t*) {
+  if (!S.sdModal || lv_obj_is_hidden(S.sdModal)) return;
+  const uint32_t now = lv_tick_get();
+  float p = S.debugProgress >= 0 ? S.debugProgress : S.gate.progress(now);
+  lv_bar_set_value(S.sdHoldBar, static_cast<int32_t>(p * 100), LV_ANIM_OFF);
+  if (p > 0 && p < 1) {
+    char b[32];
+    const unsigned left = static_cast<unsigned>((1 - p) * sdm::ConfirmGate::kHoldMs / 1000 + 0.999f);
+    std::snprintf(b, sizeof b, "Hold... %u s", left);
+    setText(S.sdHoldLabel, b);
+  } else if (p <= 0) {
+    setText(S.sdHoldLabel, "Hold to erase");
+  }
+  if (S.debugProgress >= 0) return;
+  if (S.gate.takeConfirmed(now)) {
+    lv_obj_set_hidden(S.sdModal, true);
+    if (S.cb.sdFormat) S.cb.sdFormat();
+  } else if (S.gate.takeTimedOut(now)) {
+    lv_obj_set_hidden(S.sdModal, true);
+  }
+}
 void onRescan(lv_event_t*) {
   lv_label_set_text(S.wifiStatus, "Scanning...");
   lv_obj_clean(S.wifiList);
@@ -506,9 +594,10 @@ void buildSettings() {
   lv_obj_set_style_pad_column(btns, L.pad + 2, 0);
   lv_obj_set_style_pad_row(btns, L.pad + 2, 0);
   // One full-width button per row: side by side, the labels clip. Wide: buttons grow to fill each row.
-  lv_obj_t* bs[3] = {textButton(btns, LV_SYMBOL_WIFI " Wi-Fi setup", L.f.body, onWifiSetup),
+  lv_obj_t* bs[4] = {textButton(btns, LV_SYMBOL_WIFI " Wi-Fi setup", L.f.body, onWifiSetup),
                      textButton(btns, LV_SYMBOL_LOOP " Rotate", L.f.body, onRotate),
-                     textButton(btns, LV_SYMBOL_EDIT " Calibrate touch", L.f.body, onCalibrate)};
+                     textButton(btns, LV_SYMBOL_EDIT " Calibrate touch", L.f.body, onCalibrate),
+                     textButton(btns, LV_SYMBOL_SD_CARD " SD card", L.f.body, onSdCard)};
   for (lv_obj_t* b : bs) lv_obj_set_width(b, lv_pct(100));
 
   S.settingsInfo = label(body, L.f.small, kText, "");
@@ -602,16 +691,120 @@ void buildCalibration() {
   lv_obj_set_style_radius(ring, LV_RADIUS_CIRCLE, 0);
 }
 
+void buildSd() {
+  const Layout& L = S.L;
+  S.sd = screen();
+  lv_obj_t* h = header(S.sd, "SD card", onBackToMain);
+  lv_obj_t* rs = iconButton(h, LV_SYMBOL_REFRESH, L.top - 6, onSdRefresh);
+  lv_obj_align(rs, LV_ALIGN_RIGHT_MID, -3, 0);
+  lv_obj_t* body = lv_obj_create(S.sd);
+  lv_obj_remove_style_all(body);
+  lv_obj_set_size(body, L.w, L.h - L.top);
+  lv_obj_set_pos(body, 0, L.top);
+  lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_all(body, L.pad + 4, 0);
+  lv_obj_set_style_pad_row(body, L.pad + 4, 0);
+  lv_obj_set_scroll_dir(body, LV_DIR_VER);
+  const int contentW = L.w - 2 * (L.pad + 4);
+  S.sdInfo = label(body, L.f.body, kText, "Reading card...");
+  lv_obj_set_width(S.sdInfo, contentW);
+  lv_label_set_long_mode(S.sdInfo, LV_LABEL_LONG_WRAP);
+  S.sdResult = label(body, L.f.small, kText, "");
+  lv_obj_set_width(S.sdResult, contentW);
+  lv_label_set_long_mode(S.sdResult, LV_LABEL_LONG_WRAP);
+  S.sdFormatBtn = textButton(body, LV_SYMBOL_TRASH " Format SD card", L.f.body, onFormatBtn);
+  lv_obj_set_width(S.sdFormatBtn, lv_pct(100));
+  lv_obj_set_style_bg_color(S.sdFormatBtn, c(0x5A1E1E), 0);
+  lv_obj_set_style_bg_color(S.sdFormatBtn, c(0x2A3440), LV_STATE_DISABLED);
+  S.sdNote = label(body, L.f.small, kMuted, "");
+  lv_obj_set_width(S.sdNote, contentW);
+  lv_label_set_long_mode(S.sdNote, LV_LABEL_LONG_WRAP);
+
+  // Confirmation modal: dimmed full-screen overlay + centred panel.
+  S.sdModal = plain(S.sd);
+  lv_obj_set_size(S.sdModal, L.w, L.h);
+  lv_obj_set_style_bg_color(S.sdModal, c(0x000000), 0);
+  lv_obj_set_style_bg_opa(S.sdModal, LV_OPA_70, 0);
+  lv_obj_set_clickable(S.sdModal, true);
+  lv_obj_add_event_cb(S.sdModal, onModalOverlay, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t* panel = plain(S.sdModal);
+  lv_obj_set_size(panel, std::min(L.w - 12, 360), LV_SIZE_CONTENT);
+  lv_obj_center(panel);
+  lv_obj_set_style_bg_color(panel, c(0x22262B), 0);
+  lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_color(panel, c(kBad), 0);
+  lv_obj_set_style_border_width(panel, 2, 0);
+  lv_obj_set_style_radius(panel, 8, 0);
+  lv_obj_set_style_pad_all(panel, L.pad + 4, 0);
+  lv_obj_set_style_pad_row(panel, L.pad + 2, 0);
+  lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_clickable(panel, true);
+  lv_obj_add_event_cb(panel, onModalActivity, LV_EVENT_PRESSED, nullptr);
+  const int panelW = std::min(L.w - 12, 360) - 2 * (L.pad + 4) - 4;
+  lv_obj_t* title = label(panel, L.f.body, kWarn, LV_SYMBOL_WARNING " Erase everything on this SD card?");
+  lv_obj_set_width(title, panelW);
+  lv_label_set_long_mode(title, LV_LABEL_LONG_WRAP);
+  S.sdModalText = label(panel, L.f.small, kText, "");
+  lv_obj_set_width(S.sdModalText, panelW);
+  lv_label_set_long_mode(S.sdModalText, LV_LABEL_LONG_WRAP);
+  S.sdHoldBar = lv_bar_create(panel);
+  lv_obj_set_size(S.sdHoldBar, panelW, 6);
+  lv_bar_set_range(S.sdHoldBar, 0, 100);
+  lv_obj_set_style_bg_color(S.sdHoldBar, c(0x3A444F), LV_PART_MAIN);
+  lv_obj_set_style_bg_color(S.sdHoldBar, c(kBad), LV_PART_INDICATOR);
+  lv_obj_t* row = plain(panel);
+  lv_obj_set_size(row, panelW, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+  lv_obj_set_style_pad_column(row, L.pad + 4, 0);
+  // Cancel first, larger and safe-coloured: the default choice.
+  lv_obj_t* cancel = textButton(row, "Cancel", L.f.body, onModalCancel);
+  lv_obj_set_flex_grow(cancel, 1);
+  lv_obj_set_style_bg_color(cancel, c(kAccent), 0);
+  lv_obj_t* erase = lv_button_create(row);
+  lv_obj_set_flex_grow(erase, 1);
+  lv_obj_set_height(erase, LV_SIZE_CONTENT);
+  lv_obj_set_style_pad_ver(erase, 6, 0);
+  lv_obj_set_style_bg_color(erase, c(kBad), 0);
+  lv_obj_set_style_radius(erase, 6, 0);
+  lv_obj_set_style_shadow_width(erase, 0, 0);
+  lv_obj_set_style_pad_hor(erase, 2, 0);
+  S.sdHoldLabel = label(erase, L.f.small, 0xFFFFFF, "Hold to erase");
+  lv_obj_set_width(S.sdHoldLabel, lv_pct(100));
+  lv_label_set_long_mode(S.sdHoldLabel, LV_LABEL_LONG_WRAP);
+  lv_obj_set_style_text_align(S.sdHoldLabel, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_center(S.sdHoldLabel);
+  lv_obj_add_event_cb(erase, onEraseHold, LV_EVENT_PRESSED, nullptr);
+  lv_obj_add_event_cb(erase, onEraseHold, LV_EVENT_RELEASED, nullptr);
+  lv_obj_add_event_cb(erase, onEraseHold, LV_EVENT_PRESS_LOST, nullptr);
+  lv_obj_set_hidden(S.sdModal, true);
+
+  // Busy screen: no buttons, so input is ignored until the format finishes.
+  S.sdBusy = screen();
+  lv_obj_set_flex_flow(S.sdBusy, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(S.sdBusy, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(S.sdBusy, 12, 0);
+  lv_obj_t* sp = lv_spinner_create(S.sdBusy);
+  lv_obj_set_size(sp, 48, 48);
+  lv_obj_t* bt = label(S.sdBusy, L.f.body, kText, "Formatting the SD card...\nDon't remove the card or the power.");
+  lv_obj_set_width(bt, L.w - 24);
+  lv_label_set_long_mode(bt, LV_LABEL_LONG_WRAP);
+  lv_obj_set_style_text_align(bt, LV_TEXT_ALIGN_CENTER, 0);
+
+  if (!S.sdTimer) S.sdTimer = lv_timer_create(sdTimerCb, 50, nullptr);
+}
+
 void buildAll(int w, int h) {
   S.L = makeLayout(w, h);
   buildMain();
   buildSettings();
   buildWifi();
   buildCalibration();
+  buildSd();
 }
 
 void deleteAll() {
-  for (lv_obj_t** o : {&S.main, &S.settings, &S.wifi, &S.pass, &S.connecting, &S.cal}) {
+  S.gate.close();
+  for (lv_obj_t** o : {&S.main, &S.settings, &S.wifi, &S.pass, &S.connecting, &S.cal, &S.sd, &S.sdBusy}) {
     if (*o) lv_obj_delete(*o);
     *o = nullptr;
   }
@@ -790,6 +983,28 @@ void update(const Model& m) {
   std::string errs;
   for (const auto& e : m.configErrors) errs += LV_SYMBOL_WARNING " " + e + "\n";
   setText(S.settingsErrors, errs.c_str());
+
+  // SD card screen.
+  const sdm::SdStatus& sd = m.sd;
+  std::string si;
+  switch (sd.state) {
+    case sdm::SdStatus::State::NoCard: si = "No SD card detected."; break;
+    case sdm::SdStatus::State::Unreadable:
+      si = "Card found (" + sd.cardType + ", " + sdm::formatBytes(sd.cardBytes) +
+           ") but it can't be read.\nLikely exFAT (cards over 32 GB) or NTFS. Format it as FAT32 to use it.";
+      break;
+    default:
+      si = "Card: " + sd.cardType + ", " + sdm::formatBytes(sd.cardBytes) + "\n";
+      si += "Filesystem: " + (sd.fs.empty() ? std::string("FAT") : sd.fs) + "\n";
+      si += "Used: " + sdm::formatBytes(sd.usedBytes) + " of " + sdm::formatBytes(sd.totalBytes) + "\n";
+      si += "Files and folders: " + std::to_string(sd.entries) + (sd.entriesCapped ? "+" : "") + "\n";
+      si += std::string("config.json: ") + (sd.hasConfig ? "present" : "missing");
+  }
+  setText(S.sdInfo, si.c_str());
+  const std::string blocked = sdm::formatBlockedReason(sd);
+  setText(S.sdNote, blocked.empty() ? "Formatting erases the card. Settings are kept." : blocked.c_str());
+  if (blocked.empty() && !m.sdBusy) lv_obj_remove_state(S.sdFormatBtn, LV_STATE_DISABLED);
+  else lv_obj_add_state(S.sdFormatBtn, LV_STATE_DISABLED);
 }
 
 void showMain() { lv_screen_load(S.main); }
@@ -908,5 +1123,33 @@ void setShift(int dx, int dy) {
 }
 
 void debugShowPassword(const std::string& ssid) { openPassword(ssid); }
+
+void showSdCard() {
+  setText(S.sdResult, "");
+  sdModalShow(false);
+  lv_screen_load(S.sd);
+  if (S.cb.sdRefresh) S.cb.sdRefresh();
+}
+
+void showSdBusy() {
+  sdModalShow(false);
+  lv_screen_load(S.sdBusy);
+}
+
+void showSdResult(bool ok, const std::string& message) {
+  sdModalShow(false);
+  lv_screen_load(S.sd);
+  setText(S.sdResult, message.c_str());
+  lv_obj_set_style_text_color(S.sdResult, c(ok ? 0x4CC26A : kWarn), 0);
+}
+
+void cancelSdModal() { sdModalShow(false); }
+bool sdModalOpen() { return S.sdModal && !lv_obj_is_hidden(S.sdModal); }
+
+void debugSdModal(float progress) {
+  onFormatBtn(nullptr);
+  S.debugProgress = progress;  // held until the modal closes
+  sdTimerCb(nullptr);
+}
 
 }  // namespace ui

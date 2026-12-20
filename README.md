@@ -30,6 +30,10 @@ switches between all four orientations.
 |---|---|
 | ![Wi-Fi network list](docs/images/cyd-landscape-06-wifi-list.png) | ![On-screen keyboard](docs/images/cyd-landscape-07-wifi-password.png) |
 
+| SD card | Format confirmation |
+|---|---|
+| ![SD card screen](docs/images/cyd-landscape-10-sd-info.png) | ![Erase confirmation, hold 3 s](docs/images/cyd-landscape-11-sd-modal.png) |
+
 ### Vertical (240×320)
 
 | Stations OK | Mixed states | Feed down | Wi-Fi setup | Settings |
