@@ -61,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        env: [cyd, cyd2usb]
+        env: [cyd24r, cyd24c, cyd, cyd2usb, cyd32r, cyd32c, cyd35r, cyd35c, cyd40c]
     steps:
       - uses: actions/checkout@v4
         with:
