@@ -12,6 +12,7 @@
 #include "schedule.h"
 #include "station_state.h"
 #include "status.h"
+#include "tap_filter.h"
 #include "touch_cal.h"
 
 using namespace sdm;
@@ -314,6 +315,42 @@ void test_rotation_matches_lovyangfx() {
   }
 }
 
+void test_tap_filter_debounces_flicker() {
+  TapFilter f;
+  uint32_t t = 0;
+  // One 300 ms press with two short dropouts: exactly one tap.
+  int taps = 0;
+  for (int i = 0; i < 10; ++i, t += 30) {
+    const bool down = !(i == 3 || i == 6);
+    taps += f.feed(down, 1000 + i, 2000, t);
+  }
+  for (int i = 0; i < 10; ++i, t += 30) taps += f.feed(false, 0, 0, t);
+  TEST_ASSERT_EQUAL(1, taps);
+  TEST_ASSERT_FLOAT_WITHIN(5, 1004, f.x());
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 2000, f.y());
+}
+
+void test_tap_filter_cooldown_and_noise() {
+  TapFilter f;
+  uint32_t t = 0;
+  int taps = 0;
+  taps += f.feed(true, 500, 500, t);  // single-sample blip: too short
+  for (int i = 0; i < 8; ++i) taps += f.feed(false, 0, 0, t += 30);
+  TEST_ASSERT_EQUAL(0, taps);
+  for (int i = 0; i < 5; ++i) taps += f.feed(true, 600, 600, t += 30);
+  for (int i = 0; i < 8; ++i) taps += f.feed(false, 0, 0, t += 30);
+  TEST_ASSERT_EQUAL(1, taps);
+  // A bounce right after the tap is ignored (cooldown).
+  for (int i = 0; i < 3; ++i) taps += f.feed(true, 600, 600, t += 10);
+  for (int i = 0; i < 8; ++i) taps += f.feed(false, 0, 0, t += 30);
+  TEST_ASSERT_EQUAL(1, taps);
+  // A real second tap later counts.
+  t += 500;
+  for (int i = 0; i < 5; ++i) taps += f.feed(true, 3000, 3000, t += 30);
+  for (int i = 0; i < 8; ++i) taps += f.feed(false, 0, 0, t += 30);
+  TEST_ASSERT_EQUAL(2, taps);
+}
+
 // ---- config --------------------------------------------------------------------
 
 void test_config_defaults_roundtrip() {
@@ -407,6 +444,8 @@ int main() {
   RUN_TEST(test_touch_fit_rejects_collinear);
   RUN_TEST(test_rotation_roundtrip);
   RUN_TEST(test_rotation_matches_lovyangfx);
+  RUN_TEST(test_tap_filter_debounces_flicker);
+  RUN_TEST(test_tap_filter_cooldown_and_noise);
   RUN_TEST(test_config_defaults_roundtrip);
   RUN_TEST(test_config_full_and_errors);
   RUN_TEST(test_config_bad_json_keeps_cfg);

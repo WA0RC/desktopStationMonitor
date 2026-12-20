@@ -18,6 +18,7 @@
 #include "poller.h"
 #include "schedule.h"
 #include "status.h"
+#include "tap_filter.h"
 #include "touch_cal.h"
 #include "ui.h"
 #include "version.h"
@@ -68,9 +69,9 @@ bool testPending = false;
 std::string testSsid, testPass;
 
 lv_display_t* disp = nullptr;
-bool touchDown = false;
 bool swallowTouch = false;
-int lastRawX = 0, lastRawY = 0;
+sdm::TapFilter calTaps;
+uint32_t lastRawShowMs = 0;
 lv_point_t lastPoint{0, 0};
 
 bool clockValid() { return time(nullptr) > kClockValidAfter; }
@@ -112,16 +113,18 @@ void touchCb(lv_indev_t*, lv_indev_data_t* data) {
   data->point = lastPoint;
 
   if (ui::calibrating()) {
-    if (down) {
-      lastRawX = rx;
-      lastRawY = ry;
-      touchDown = true;
-    } else if (touchDown) {
-      touchDown = false;
-      ui::calibrationTouch(static_cast<float>(lastRawX), static_cast<float>(lastRawY));
+    const uint32_t now = millis();
+    if (now - lastRawShowMs > 150) {
+      lastRawShowMs = now;
+      ui::calibrationRaw(down, rx, ry);
+    }
+    if (calTaps.feed(down, rx, ry, now)) {
+      Serial.printf("cal tap raw %.0f,%.0f\n", calTaps.x(), calTaps.y());
+      ui::calibrationTouch(calTaps.x(), calTaps.y());
     }
     return;
   }
+  calTaps.reset();
   if (!backlightOn) {
     // Screen off: never pass the touch through (it could press a hidden button).
     if (down) {
