@@ -87,7 +87,6 @@ bool parseConfig(const char* json, size_t len, Config& cfg, std::vector<ConfigEr
   readInt(doc["poll_seconds"], "poll_seconds", 30, 3600, c.pollSeconds, errors);
   readInt(doc["stale_seconds"], "stale_seconds", 120, 86400, c.staleSeconds, errors);
   readString(doc["timezone"], "timezone", c.timezone, false, errors);
-  readBool(doc["tap_to_wake"], "tap_to_wake", c.tapToWake, errors);
 
   JsonVariantConst sch = doc["schedule"];
   if (!sch.isNull()) {
@@ -191,7 +190,6 @@ std::string serializeConfig(const Config& c) {
     if ((c.schedule.days >> (i % 7)) & 1) days.add(weekdayName(i % 7));
   sch["on"] = formatHhMm(c.schedule.onMinute);
   sch["off"] = formatHhMm(c.schedule.offMinute);
-  doc["tap_to_wake"] = c.tapToWake;
   JsonObject d = doc["display"].to<JsonObject>();
   d["rotation"] = c.display.rotation;
   d["brightness"] = c.display.brightness;

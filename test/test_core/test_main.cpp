@@ -10,6 +10,7 @@
 #include "config.h"
 #include "sd_status.h"
 #include "feed.h"
+#include "idle_timer.h"
 #include "poller.h"
 #include "schedule.h"
 #include "station_state.h"
@@ -458,9 +459,9 @@ void test_config_full_and_errors() {
   TEST_ASSERT_EQUAL(200, c.display.brightness);
   TEST_ASSERT_TRUE(c.display.invert);
   TEST_ASSERT_TRUE(c.touch.valid);
-  TEST_ASSERT_FALSE(c.tapToWake);
-  // wifi[2].ssid, wifi[3].password, poll_seconds, feed_url, schedule.off, brightness, tap_to_wake
-  TEST_ASSERT_EQUAL(7, errs.size());
+  // wifi[2].ssid, wifi[3].password, poll_seconds, feed_url, schedule.off, brightness.
+  // tap_to_wake was removed; old files that still have it load without an error.
+  TEST_ASSERT_EQUAL(6, errs.size());
 }
 
 void test_config_bad_json_keeps_cfg() {
@@ -484,6 +485,23 @@ void test_wifi_upsert_forget() {
   TEST_ASSERT_TRUE(forgetWifi(c, "A"));
   TEST_ASSERT_FALSE(forgetWifi(c, "A"));
   TEST_ASSERT_EQUAL(1, c.wifi.size());
+}
+
+void test_idle_timer() {
+  constexpr uint32_t k = IdleTimer::kIdleMs;
+  TEST_ASSERT_EQUAL(900000, k);
+  IdleTimer t;
+  TEST_ASSERT_TRUE(t.active(0));  // lit after boot
+  TEST_ASSERT_TRUE(t.active(k - 1));
+  t.touch(k - 1);  // a touch restarts the full period
+  TEST_ASSERT_TRUE(t.active(2 * k - 2));
+  TEST_ASSERT_FALSE(t.active(2 * k - 1));
+  // Stays off across the millis() wrap until touched again.
+  TEST_ASSERT_FALSE(t.active(0x80000000u));
+  TEST_ASSERT_FALSE(t.active(k));
+  t.touch(0xFFFFFF00u);
+  TEST_ASSERT_TRUE(t.active(0x100));
+  TEST_ASSERT_FALSE(t.active(0xFFFFFF00u + k));
 }
 
 int main() {
@@ -515,6 +533,7 @@ int main() {
   RUN_TEST(test_confirm_gate_single_tap_never_confirms);
   RUN_TEST(test_confirm_gate_idle_timeout);
   RUN_TEST(test_sd_status_helpers);
+  RUN_TEST(test_idle_timer);
   RUN_TEST(test_config_defaults_roundtrip);
   RUN_TEST(test_config_full_and_errors);
   RUN_TEST(test_config_bad_json_keeps_cfg);

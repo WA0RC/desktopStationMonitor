@@ -18,6 +18,7 @@ const char* name();
 // Mount storage first (config may change display options), then the display.
 bool sdBegin();
 bool sdMounted();
+bool sdRemount();  // after an I/O error
 // Card status for the SD card screen. Probes an unmountable card (exFAT,
 // NTFS, corrupt) so it can still be formatted. Mounts again if it can.
 void sdInfo(sdm::SdStatus& out);

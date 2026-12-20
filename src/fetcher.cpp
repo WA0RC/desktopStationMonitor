@@ -4,6 +4,7 @@
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
 #include <WiFiClient.h>
+#include <psa/crypto_values.h>
 
 #include "feed.h"
 
@@ -73,7 +74,10 @@ Result doRequest(const std::string& url, bool timeOnly) {
     if (r.status >= 300 && r.status < 400) r.error += " (sign-in page or redirect?)";
   } else {
     char tlsErr[96] = {};
-    if (!timeOnly && tls.lastError(tlsErr, sizeof tlsErr) != 0 && tlsErr[0]) {
+    const int tlsCode = timeOnly ? 0 : tls.lastError(tlsErr, sizeof tlsErr);
+    if (tlsCode == PSA_ERROR_INSUFFICIENT_MEMORY) {
+      r.error = "TLS: out of memory";
+    } else if (tlsCode != 0 && tlsErr[0]) {
       r.error = std::string("TLS: ") + tlsErr;
     } else {
       r.error = http.errorToString(r.status).c_str();
@@ -93,8 +97,8 @@ void taskMain(void*) {
     timeOnly = gTimeOnly;
     xSemaphoreGive(mtx);
     Result r = doRequest(url, timeOnly);
-    Serial.printf("fetch done: HTTP %d %s, stack left %u bytes\n", r.status, r.error.c_str(),
-                  (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+    Serial.printf("fetch done: HTTP %d %s, stack left %u bytes, lowest free heap %u\n", r.status, r.error.c_str(),
+                  (unsigned)uxTaskGetStackHighWaterMark(nullptr), (unsigned)ESP.getMinFreeHeap());
     xSemaphoreTake(mtx, portMAX_DELAY);
     gResult = std::move(r);
     gDone = true;

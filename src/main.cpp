@@ -17,6 +17,7 @@
 #include "feed.h"
 #include "fetcher.h"
 #include "fw_update.h"
+#include "idle_timer.h"
 #include "poller.h"
 #include "schedule.h"
 #include "sd_status.h"
@@ -33,7 +34,6 @@ constexpr const char* kUserAgent = "wa0rc-desk-monitor/" FW_VERSION;
 constexpr const char* kTimeProbeUrl = "http://wa0rc.org/";
 constexpr int64_t kClockValidAfter = 1735689600;  // 2025-01-01
 constexpr uint32_t kNtpGraceMs = 15000;
-constexpr uint32_t kWakeMs = 120000;
 constexpr uint32_t kShiftEveryMs = 3600000;
 constexpr uint32_t kAutoSetupAfterMs = 120000;
 constexpr uint32_t kSetupIdleMs = 180000;  // setup screens fall back to the main screen
@@ -44,7 +44,7 @@ enum class Inflight { None, Feed, TimeProbe };
 sdm::Config cfg;
 std::vector<sdm::ConfigError> cfgErrors;
 store::Source cfgSource = store::Source::Defaults;
-std::string caPem;
+std::string caPem;  // only used when the SD card adds a CA
 
 sdm::Poller poller;
 Inflight inflight = Inflight::None;
@@ -61,7 +61,7 @@ bool connectedThisBoot = false;
 bool autoSetupShown = false;
 
 bool backlightOn = true;
-uint32_t wakeUntil = 0;
+sdm::IdleTimer idle;
 uint32_t lastShiftMs = 0;
 int shiftIdx = 0;
 uint32_t lastUiMs = 0;
@@ -129,8 +129,11 @@ bool scheduleSaysOn() {
 }
 
 void applyBacklight() {
-  const bool woken = static_cast<int32_t>(wakeUntil - millis()) > 0;
-  const bool on = ui::interacting() || woken || scheduleSaysOn();
+  // Outside the schedule the screen only goes dark once it has been idle for a
+  // while. Setup screens count as activity; so does booting.
+  const uint32_t now = millis();
+  if (ui::interacting()) idle.touch(now);
+  const bool on = idle.active(now) || scheduleSaysOn();
   if (on != backlightOn) Serial.printf("backlight %s\n", on ? "on" : "off");
   if (!on && backlightOn) ui::cancelSdModal();  // never leave the erase dialog open in the dark
   backlightOn = on;
@@ -142,6 +145,7 @@ void touchCb(lv_indev_t*, lv_indev_data_t* data) {
   const bool down = board::touchRaw(rx, ry);
   data->state = LV_INDEV_STATE_RELEASED;
   data->point = lastPoint;
+  if (down) idle.touch(millis());
 
   if (ui::calibrating()) {
     const uint32_t now = millis();
@@ -157,13 +161,11 @@ void touchCb(lv_indev_t*, lv_indev_data_t* data) {
   }
   calTaps.reset();
   if (!backlightOn) {
-    // Screen off: never pass the touch through (it could press a hidden button).
+    // Screen off: the touch only lights it; never pass it through (it could
+    // press a hidden button).
     if (down) {
       swallowTouch = true;
-      if (cfg.tapToWake) {
-        wakeUntil = millis() + kWakeMs;
-        applyBacklight();
-      }
+      applyBacklight();
     }
     return;
   }
@@ -475,8 +477,9 @@ void setup() {
   lv_tick_set_cb(tickCb);
   disp = lv_display_create(board::width(), board::height());
   const int maxW = std::max(board::nativeWidth(), board::nativeHeight());
-  static std::vector<uint16_t> buf1(maxW * kBufLines), buf2(maxW * kBufLines);
-  lv_display_set_buffers(disp, buf1.data(), buf2.data(), buf1.size() * 2, LV_DISPLAY_RENDER_MODE_PARTIAL);
+  // One buffer: flushCb is synchronous, so a second one would only cost heap.
+  static std::vector<uint16_t> buf(maxW * kBufLines);
+  lv_display_set_buffers(disp, buf.data(), nullptr, buf.size() * 2, LV_DISPLAY_RENDER_MODE_PARTIAL);
   lv_display_set_flush_cb(disp, flushCb);
   lv_indev_t* touch = lv_indev_create();
   lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
@@ -486,9 +489,16 @@ void setup() {
            callbacks());
 
   poller.setInterval(static_cast<uint32_t>(cfg.pollSeconds) * 1000);
-  caPem = kCaBundle;
-  caPem += store::readExtraCa();
-  fetcher::begin(caPem.c_str(), kUserAgent);
+  // The built-in bundle stays in flash: a RAM copy (17 KB) starves the TLS handshake.
+  const char* ca = kCaBundle;
+  const std::string extraCa = store::readExtraCa();
+  if (!extraCa.empty()) {
+    caPem.reserve(sizeof kCaBundle + extraCa.size());
+    caPem = kCaBundle;
+    caPem += extraCa;
+    ca = caPem.c_str();
+  }
+  fetcher::begin(ca, kUserAgent);
   wifimgr::begin(&cfg);
 
   if (!cfg.touch.valid && !board::touchNeedsCalibration()) {

@@ -215,6 +215,9 @@ uint16_t xptTransfer(uint8_t cmd) {
     digitalWrite(kTouchClk, LOW);
     delayMicroseconds(1);
   }
+  // Hold DIN low while reading: the read commands end in a 1 bit, and a high DIN
+  // is taken as the start bit of a new command, which garbles the readings.
+  digitalWrite(kTouchMosi, LOW);
   uint16_t v = 0;
   for (int i = 0; i < 16; ++i) {
     digitalWrite(kTouchClk, HIGH);
@@ -285,6 +288,10 @@ bool sdBegin() {
 #endif
 }
 bool sdMounted() { return sdOk; }
+bool sdRemount() {
+  SD.end();
+  return sdMount();
+}
 
 void sdInfo(sdm::SdStatus& out) {
   out = sdm::SdStatus{};
