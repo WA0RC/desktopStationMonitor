@@ -93,6 +93,8 @@ void taskMain(void*) {
     timeOnly = gTimeOnly;
     xSemaphoreGive(mtx);
     Result r = doRequest(url, timeOnly);
+    Serial.printf("fetch done: HTTP %d %s, stack left %u bytes\n", r.status, r.error.c_str(),
+                  (unsigned)uxTaskGetStackHighWaterMark(nullptr));
     xSemaphoreTake(mtx, portMAX_DELAY);
     gResult = std::move(r);
     gDone = true;
@@ -124,7 +126,8 @@ void begin(const char* caPem, const char* userAgent) {
   gUa = userAgent;
   mtx = xSemaphoreCreateMutex();
   // Core 0 with the Wi-Fi stack; LVGL runs in loop() on core 1.
-  xTaskCreatePinnedToCore(taskMain, "fetch", 12288, nullptr, 1, &task, 0);
+  // TLS handshakes need a deep stack; 12 KB was marginal.
+  xTaskCreatePinnedToCore(taskMain, "fetch", 20480, nullptr, 1, &task, 0);
 }
 
 bool busy() {

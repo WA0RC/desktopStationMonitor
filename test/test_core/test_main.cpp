@@ -362,6 +362,11 @@ void test_config_defaults_roundtrip() {
   TEST_ASSERT_TRUE(parseConfig(s.c_str(), s.size(), d, errs));
   TEST_ASSERT_EQUAL(0, errs.size());
   TEST_ASSERT_EQUAL(60, d.pollSeconds);
+  TEST_ASSERT_EQUAL(0, d.rev);
+  c.rev = 7;
+  s = serializeConfig(c);
+  TEST_ASSERT_TRUE(parseConfig(s.c_str(), s.size(), d, errs));
+  TEST_ASSERT_EQUAL(7, d.rev);
   TEST_ASSERT_EQUAL(c.schedule.days, d.schedule.days);
   TEST_ASSERT_EQUAL(c.schedule.onMinute, d.schedule.onMinute);
   TEST_ASSERT_EQUAL(3, d.stations.size());

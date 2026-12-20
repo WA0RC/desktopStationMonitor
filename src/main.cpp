@@ -1,5 +1,7 @@
 // WA0RC desktop station monitor: firmware entry point and app loop.
 #include <Arduino.h>
+#include <esp_heap_caps.h>
+#include <esp_system.h>
 #include <WiFi.h>
 #include <lvgl.h>
 #include <sys/time.h>
@@ -74,6 +76,22 @@ sdm::TapFilter calTaps;
 uint32_t lastRawShowMs = 0;
 lv_point_t lastPoint{0, 0};
 
+const char* resetReason = "";
+
+const char* resetReasonText(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON: return "power on";
+    case ESP_RST_SW: return "software restart";
+    case ESP_RST_PANIC: return "CRASH (panic)";
+    case ESP_RST_INT_WDT: return "CRASH (interrupt watchdog)";
+    case ESP_RST_TASK_WDT: return "CRASH (task watchdog)";
+    case ESP_RST_WDT: return "CRASH (watchdog)";
+    case ESP_RST_BROWNOUT: return "BROWNOUT (power supply too weak)";
+    case ESP_RST_DEEPSLEEP: return "deep sleep";
+    default: return "other";
+  }
+}
+
 bool clockValid() { return time(nullptr) > kClockValidAfter; }
 
 uint32_t tickCb() { return millis(); }
@@ -86,7 +104,11 @@ void flushCb(lv_display_t* d, const lv_area_t* a, uint8_t* px) {
 
 void saveConfig() {
   std::string err;
-  if (!store::save(cfg, err)) Serial.printf("config save: %s\n", err.c_str());
+  ++cfg.rev;
+  if (!store::save(cfg, err)) {
+    Serial.printf("config save: %s\n", err.c_str());
+    cfgErrors.push_back({"save", err});
+  }
   else if (cfgSource == store::Source::Defaults)
     cfgSource = board::sdMounted() ? store::Source::SdCard : store::Source::Nvs;
 }
@@ -198,7 +220,7 @@ void pushModel() {
   for (const auto& e : cfgErrors) m.configErrors.push_back(e.field + ": " + e.message);
   m.configSource = store::sourceText(cfgSource);
   m.scheduleText = scheduleText();
-  m.version = std::string(FW_VERSION) + " (" FW_BUILD ") " + board::name();
+  m.version = std::string(FW_VERSION) + " (" FW_BUILD ") " + board::name() + "\nLast reset: " + resetReason;
   ui::update(m);
 
   // Status LED: dim red while the screen is off and a station is off the air.
@@ -268,6 +290,8 @@ void networkTick() {
     // Still no clock: try anyway; the TLS error will say why it failed.
   }
   if (poller.due(now) && fetcher::startGet(cfg.feedUrl)) {
+    Serial.printf("fetch start: free heap %u, largest block %u\n", (unsigned)ESP.getFreeHeap(),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     poller.started(now);
     inflight = Inflight::Feed;
   }
@@ -354,6 +378,9 @@ ui::Callbacks callbacks() {
 void setup() {
   Serial.begin(115200);
   Serial.printf("\nWA0RC desk monitor %s (%s) on %s\n", FW_VERSION, FW_BUILD, board::name());
+  resetReason = resetReasonText(esp_reset_reason());
+  Serial.printf("reset reason: %s, free heap %u, largest block %u\n", resetReason,
+                (unsigned)ESP.getFreeHeap(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
 
   const bool sd = board::sdBegin();
   cfgSource = store::load(cfg, cfgErrors);

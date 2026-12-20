@@ -22,6 +22,7 @@ struct DisplayCfg {
 };
 
 struct Config {
+  int rev = 0;  // save counter: picks the newer of the SD and internal copies
   std::vector<WifiNet> wifi;  // priority order, first = preferred
   std::string feedUrl = "https://wa0rc.org/api/status";
   int pollSeconds = 60;   // 30..3600
