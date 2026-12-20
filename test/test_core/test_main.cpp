@@ -1,0 +1,415 @@
+#include <unity.h>
+
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <string>
+
+#include "config.h"
+#include "feed.h"
+#include "poller.h"
+#include "schedule.h"
+#include "station_state.h"
+#include "status.h"
+#include "touch_cal.h"
+
+using namespace sdm;
+
+void setUp() {}
+void tearDown() {}
+
+// ---- feed ------------------------------------------------------------------
+
+static const char* kLive =
+    "{\"generated_at\":\"2026-12-20T03:39:52.185Z\",\"stations\":{"
+    "\"WA0RC-B\":{\"state\":\"on_air\",\"detail\":\"Last key-up 27 h ago\",\"dashboard\":\"https://dstar.wa0rc.org/\"},"
+    "\"KD0JWD-5\":{\"state\":\"on_air\",\"detail\":\"Listening\",\"dashboard\":\"https://igate.wa0rc.org/\"},"
+    "\"KD0JWD\":{\"state\":\"on_air\",\"detail\":\"Both slots linked\",\"dashboard\":\"https://dmr.wa0rc.org/\"}}}";
+
+void test_feed_live_sample() {
+  Feed f;
+  std::string err;
+  TEST_ASSERT_TRUE(parseFeed(kLive, strlen(kLive), f, err));
+  TEST_ASSERT_EQUAL(3, f.stations.size());
+  TEST_ASSERT_EQUAL_STRING("WA0RC-B", f.stations[0].call.c_str());
+  TEST_ASSERT_EQUAL_STRING("KD0JWD-5", f.stations[1].call.c_str());
+  TEST_ASSERT_EQUAL(static_cast<int>(StationState::OnAir), static_cast<int>(f.stations[0].state));
+  TEST_ASSERT_EQUAL_STRING("Last key-up 27 h ago", f.stations[0].detail.c_str());
+  TEST_ASSERT_EQUAL_INT64(1797737992, f.generatedAt);  // 2026-12-20T03:39:52Z
+}
+
+void test_feed_states_and_unknown() {
+  const char* j =
+      "{\"stations\":{\"A\":{\"state\":\"degraded\"},\"B\":{\"state\":\"off_air\"},"
+      "\"C\":{\"state\":\"maintenance\"},\"D\":{\"state\":\"exploded\",\"detail\":\"?\"},\"E\":{}}}";
+  Feed f;
+  std::string err;
+  TEST_ASSERT_TRUE(parseFeed(j, strlen(j), f, err));
+  TEST_ASSERT_EQUAL(5, f.stations.size());
+  TEST_ASSERT_EQUAL(static_cast<int>(StationState::Degraded), static_cast<int>(f.stations[0].state));
+  TEST_ASSERT_EQUAL(static_cast<int>(StationState::OffAir), static_cast<int>(f.stations[1].state));
+  TEST_ASSERT_EQUAL(static_cast<int>(StationState::Maintenance), static_cast<int>(f.stations[2].state));
+  TEST_ASSERT_EQUAL(static_cast<int>(StationState::Unknown), static_cast<int>(f.stations[3].state));
+  TEST_ASSERT_EQUAL_STRING("exploded", f.stations[3].rawState.c_str());
+  TEST_ASSERT_EQUAL(static_cast<int>(StationState::Unknown), static_cast<int>(f.stations[4].state));
+  TEST_ASSERT_EQUAL_INT64(-1, f.generatedAt);
+}
+
+void test_feed_rejects_bad_documents() {
+  Feed f;
+  std::string err;
+  const char* bad[] = {"", "not json", "{}", "{\"stations\":[]}", "{\"stations\":{}}",
+                       "<html>captive portal</html>"};
+  for (const char* b : bad) {
+    TEST_ASSERT_FALSE_MESSAGE(parseFeed(b, strlen(b), f, err), b);
+    TEST_ASSERT_FALSE(err.empty());
+  }
+}
+
+void test_iso8601() {
+  TEST_ASSERT_EQUAL_INT64(0, parseIso8601("1970-01-01T00:00:00Z"));
+  TEST_ASSERT_EQUAL_INT64(951782400, parseIso8601("2000-02-29T00:00:00Z"));
+  TEST_ASSERT_EQUAL_INT64(1797737992, parseIso8601("2026-12-20T03:39:52.185Z"));
+  TEST_ASSERT_EQUAL_INT64(1797737992, parseIso8601("2026-12-19T21:39:52-06:00"));
+  TEST_ASSERT_EQUAL_INT64(1797737992, parseIso8601("2026-12-20T03:39:52+0000"));
+  TEST_ASSERT_EQUAL_INT64(-1, parseIso8601("2026-12-20T03:39:52"));  // no zone
+  TEST_ASSERT_EQUAL_INT64(-1, parseIso8601("2026-13-20T03:39:52Z"));
+  TEST_ASSERT_EQUAL_INT64(-1, parseIso8601("garbage"));
+  TEST_ASSERT_EQUAL_INT64(-1, parseIso8601(nullptr));
+}
+
+void test_http_date() {
+  TEST_ASSERT_EQUAL_INT64(1797737992, parseHttpDate("Sun, 20 Dec 2026 03:39:52 GMT"));
+  TEST_ASSERT_EQUAL_INT64(-1, parseHttpDate("Sun, 20 Dec 2026 03:39:52 CST"));
+  TEST_ASSERT_EQUAL_INT64(-1, parseHttpDate("Sun, 20 Foo 2026 03:39:52 GMT"));
+  TEST_ASSERT_EQUAL_INT64(-1, parseHttpDate(""));
+  TEST_ASSERT_EQUAL_INT64(-1, parseHttpDate(nullptr));
+}
+
+void test_station_names_order_and_labels() {
+  Feed f;
+  std::string err;
+  TEST_ASSERT_TRUE(parseFeed(kLive, strlen(kLive), f, err));
+  Config c;  // default names: WA0RC-B, KD0JWD, KD0JWD-5
+  applyStationNames(f, c.stations);
+  TEST_ASSERT_EQUAL_STRING("WA0RC-B", f.stations[0].call.c_str());
+  TEST_ASSERT_EQUAL_STRING("D-STAR", f.stations[0].label.c_str());
+  TEST_ASSERT_EQUAL_STRING("KD0JWD", f.stations[1].call.c_str());
+  TEST_ASSERT_EQUAL_STRING("DMR", f.stations[1].label.c_str());
+  TEST_ASSERT_EQUAL_STRING("KD0JWD-5", f.stations[2].call.c_str());
+  // A station not in config goes last, unlabelled.
+  const char* j = "{\"stations\":{\"NEW-1\":{\"state\":\"on_air\"},\"KD0JWD\":{\"state\":\"off_air\"}}}";
+  TEST_ASSERT_TRUE(parseFeed(j, strlen(j), f, err));
+  applyStationNames(f, c.stations);
+  TEST_ASSERT_EQUAL_STRING("KD0JWD", f.stations[0].call.c_str());
+  TEST_ASSERT_EQUAL_STRING("NEW-1", f.stations[1].call.c_str());
+  TEST_ASSERT_EQUAL_STRING("", f.stations[1].label.c_str());
+}
+
+void test_state_labels_colors() {
+  TEST_ASSERT_EQUAL_STRING("ON AIR", stateLabel(StationState::OnAir));
+  TEST_ASSERT_EQUAL_STRING("OFF AIR", stateLabel(StationState::OffAir));
+  TEST_ASSERT_NOT_EQUAL(stateColor(StationState::OnAir), stateColor(StationState::OffAir));
+  TEST_ASSERT_NOT_EQUAL(stateColor(StationState::Unknown), stateColor(StationState::Maintenance));
+}
+
+// ---- schedule ----------------------------------------------------------------
+
+void test_schedule_weekdays() {
+  Schedule s;  // Mon-Fri 07:00-18:00
+  TEST_ASSERT_FALSE(s.isOn(1, 6 * 60 + 59));
+  TEST_ASSERT_TRUE(s.isOn(1, 7 * 60));
+  TEST_ASSERT_TRUE(s.isOn(5, 17 * 60 + 59));
+  TEST_ASSERT_FALSE(s.isOn(5, 18 * 60));
+  TEST_ASSERT_FALSE(s.isOn(0, 12 * 60));  // Sunday
+  TEST_ASSERT_FALSE(s.isOn(6, 12 * 60));  // Saturday
+  s.enabled = false;
+  TEST_ASSERT_TRUE(s.isOn(0, 3 * 60));  // disabled = always on
+}
+
+void test_schedule_overnight() {
+  Schedule s;
+  s.onMinute = 22 * 60;
+  s.offMinute = 6 * 60;
+  s.days = 1 << 5;  // Friday nights only
+  TEST_ASSERT_TRUE(s.isOn(5, 23 * 60));
+  TEST_ASSERT_TRUE(s.isOn(6, 5 * 60));   // Saturday early = Friday's window
+  TEST_ASSERT_FALSE(s.isOn(6, 23 * 60)); // Saturday night not selected
+  TEST_ASSERT_FALSE(s.isOn(5, 5 * 60));  // Friday early = Thursday's window
+}
+
+void test_hhmm_weekday() {
+  TEST_ASSERT_EQUAL(450, parseHhMm("07:30"));
+  TEST_ASSERT_EQUAL(0, parseHhMm("0:00"));
+  TEST_ASSERT_EQUAL(-1, parseHhMm("24:00"));
+  TEST_ASSERT_EQUAL(-1, parseHhMm("7"));
+  TEST_ASSERT_EQUAL(-1, parseHhMm("07:30x"));
+  TEST_ASSERT_EQUAL_STRING("18:05", formatHhMm(18 * 60 + 5).c_str());
+  TEST_ASSERT_EQUAL(1, parseWeekday("Mon"));
+  TEST_ASSERT_EQUAL(0, parseWeekday("sunday"));
+  TEST_ASSERT_EQUAL(-1, parseWeekday("mo"));
+}
+
+void test_local_time_dst() {
+  setenv("TZ", "CST6CDT,M3.2.0,M11.1.0", 1);
+  tzset();
+  int wday, minute;
+  // 2027-03-15 (Mon) 12:00 UTC = 07:00 CDT (DST started 2027-03-14).
+  TEST_ASSERT_TRUE(localWdayMinute(parseIso8601("2027-03-15T12:00:00Z"), wday, minute));
+  TEST_ASSERT_EQUAL(1, wday);
+  TEST_ASSERT_EQUAL(7 * 60, minute);
+  // 2026-12-21 (Mon) 13:00 UTC = 07:00 CST.
+  TEST_ASSERT_TRUE(localWdayMinute(parseIso8601("2026-12-21T13:00:00Z"), wday, minute));
+  TEST_ASSERT_EQUAL(1, wday);
+  TEST_ASSERT_EQUAL(7 * 60, minute);
+  // Friday 2026-12-25 23:59 UTC = 17:59 CST, still on; 00:00 UTC Sat = 18:00 Fri, off.
+  Schedule s;
+  TEST_ASSERT_TRUE(localWdayMinute(parseIso8601("2026-12-25T23:59:00Z"), wday, minute));
+  TEST_ASSERT_TRUE(s.isOn(wday, minute));
+  TEST_ASSERT_TRUE(localWdayMinute(parseIso8601("2026-12-26T00:00:00Z"), wday, minute));
+  TEST_ASSERT_EQUAL(5, wday);
+  TEST_ASSERT_FALSE(s.isOn(wday, minute));
+}
+
+// ---- poller ------------------------------------------------------------------
+
+void test_poller_interval_and_backoff() {
+  Poller p(60000);
+  TEST_ASSERT_TRUE(p.due(0));  // first fetch at once
+  p.started(0);
+  TEST_ASSERT_FALSE(p.due(10));
+  p.succeeded(1000);
+  TEST_ASSERT_FALSE(p.due(60999));
+  TEST_ASSERT_TRUE(p.due(61000));
+  TEST_ASSERT_EQUAL_UINT32(30000, p.msUntilNext(31000));
+  p.started(61000);
+  p.failed(62000);
+  TEST_ASSERT_EQUAL_UINT32(15000, p.msUntilNext(62000));
+  p.started(77000);
+  p.failed(77000);
+  TEST_ASSERT_EQUAL_UINT32(30000, p.msUntilNext(77000));
+  p.started(0); p.failed(0);
+  TEST_ASSERT_EQUAL_UINT32(60000, p.currentDelay());  // capped at the interval
+  p.started(0); p.failed(0);
+  TEST_ASSERT_EQUAL_UINT32(60000, p.currentDelay());
+  p.started(0);
+  p.succeeded(0);
+  TEST_ASSERT_EQUAL(0, p.failures());
+}
+
+void test_poller_backoff_cap_long_interval() {
+  Poller p(3600000);
+  for (int i = 0; i < 10; ++i) { p.started(0); p.failed(0); }
+  TEST_ASSERT_EQUAL_UINT32(Poller::kBackoffMaxMs, p.currentDelay());
+}
+
+void test_poller_manual_rate_limit() {
+  Poller p(60000);
+  p.started(0);
+  TEST_ASSERT_FALSE(p.requestManual(100));  // busy
+  p.succeeded(1000);
+  TEST_ASSERT_TRUE(p.requestManual(2000));
+  TEST_ASSERT_TRUE(p.due(2000));
+  p.started(2000);
+  p.succeeded(2500);
+  TEST_ASSERT_FALSE(p.requestManual(6999));  // < 5 s since last manual
+  TEST_ASSERT_TRUE(p.requestManual(7000));
+}
+
+void test_poller_millis_wrap() {
+  Poller p(60000);
+  const uint32_t t0 = 0xFFFFF000u;
+  p.started(t0);
+  p.succeeded(t0);
+  TEST_ASSERT_FALSE(p.due(t0 + 59999u));
+  TEST_ASSERT_TRUE(p.due(t0 + 60000u));  // wraps past zero
+}
+
+// ---- status helpers ----------------------------------------------------------
+
+void test_format_and_bars() {
+  TEST_ASSERT_EQUAL_STRING("40 s", formatAge(40).c_str());
+  TEST_ASSERT_EQUAL_STRING("4 min", formatAge(250).c_str());
+  TEST_ASSERT_EQUAL_STRING("3 h", formatAge(3 * 3600 + 5).c_str());
+  TEST_ASSERT_EQUAL_STRING("2 d", formatAge(2 * 86400).c_str());
+  TEST_ASSERT_EQUAL_STRING("45 s", formatCountdown(45).c_str());
+  TEST_ASSERT_EQUAL_STRING("1:05", formatCountdown(65).c_str());
+  TEST_ASSERT_EQUAL(4, rssiBars(-50));
+  TEST_ASSERT_EQUAL(2, rssiBars(-75));
+  TEST_ASSERT_EQUAL(0, rssiBars(-95));
+  TEST_ASSERT_EQUAL(0, rssiBars(0));
+}
+
+void test_stale() {
+  TEST_ASSERT_TRUE(isStale(false, 0, true, 1000, 1000, 600));
+  TEST_ASSERT_FALSE(isStale(true, 30, true, 2000, 1900, 600));
+  TEST_ASSERT_TRUE(isStale(true, 601, true, 2000, 1900, 600));   // fetches failing
+  TEST_ASSERT_TRUE(isStale(true, 30, true, 5000, 1000, 600));    // feed frozen
+  TEST_ASSERT_FALSE(isStale(true, 30, false, 5000, 1000, 600));  // no clock: trust fetch age
+  TEST_ASSERT_FALSE(isStale(true, 30, true, 5000, -1, 600));     // no generated_at
+}
+
+// ---- touch calibration / rotation ---------------------------------------------
+
+void test_touch_fit_roundtrip() {
+  // Fake controller: raw x runs along native y (swapped), raw y inverted.
+  auto rawOf = [](float nx, float ny) { return Pt{200 + ny * 11.0f, 3900 - nx * 15.0f}; };
+  const Pt native[3] = {{24, 32}, {216, 32}, {24, 288}};
+  Pt raw[3];
+  for (int i = 0; i < 3; ++i) raw[i] = rawOf(native[i].x, native[i].y);
+  TouchCal cal = fitTouchCal(raw, native);
+  TEST_ASSERT_TRUE(cal.valid);
+  float nx, ny;
+  Pt r = rawOf(120, 160);
+  TEST_ASSERT_TRUE(applyTouchCal(cal, r.x, r.y, nx, ny));
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, 120, nx);
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, 160, ny);
+}
+
+void test_touch_fit_rejects_collinear() {
+  const Pt raw[3] = {{100, 100}, {200, 200}, {300, 300}};
+  const Pt native[3] = {{0, 0}, {10, 10}, {20, 20}};
+  TEST_ASSERT_FALSE(fitTouchCal(raw, native).valid);
+  float x, y;
+  TEST_ASSERT_FALSE(applyTouchCal(TouchCal{}, 1, 1, x, y));
+}
+
+void test_rotation_roundtrip() {
+  for (int r = 0; r < 4; ++r) {
+    int w, h;
+    rotatedSize(r, 240, 320, w, h);
+    TEST_ASSERT_EQUAL(r & 1 ? 320 : 240, w);
+    float x, y, nx, ny;
+    nativeToDisplay(r, 240, 320, 10, 20, x, y);
+    TEST_ASSERT_TRUE(x >= 0 && x < w && y >= 0 && y < h);
+    displayToNative(r, 240, 320, x, y, nx, ny);
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 10, nx);
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 20, ny);
+  }
+}
+
+void test_rotation_matches_lovyangfx() {
+  // Reference: LovyanGFX Panel_Device::convertRawXY (v1.3.1).
+  auto lgfx = [](int r, int W, int H, int nx, int ny, int& x, int& y) {
+    int w, h;
+    rotatedSize(r, W, H, w, h);
+    int tx = nx, ty = ny;
+    const bool vflip = (1 << r) & 0b10010110;
+    if (r & 1) { int t = tx; tx = ty; ty = t; }
+    if (r & 2) tx = (w - 1) - tx;
+    if (vflip) ty = (h - 1) - ty;
+    x = tx; y = ty;
+  };
+  const int pts[3][2] = {{0, 0}, {239, 0}, {17, 301}};
+  for (int r = 0; r < 4; ++r) {
+    for (const auto& p : pts) {
+      int ex, ey;
+      lgfx(r, 240, 320, p[0], p[1], ex, ey);
+      float x, y;
+      nativeToDisplay(r, 240, 320, p[0], p[1], x, y);
+      TEST_ASSERT_EQUAL_INT(ex, static_cast<int>(x));
+      TEST_ASSERT_EQUAL_INT(ey, static_cast<int>(y));
+    }
+  }
+}
+
+// ---- config --------------------------------------------------------------------
+
+void test_config_defaults_roundtrip() {
+  Config c;
+  std::vector<ConfigError> errs;
+  std::string s = serializeConfig(c);
+  Config d;
+  d.pollSeconds = 999;
+  TEST_ASSERT_TRUE(parseConfig(s.c_str(), s.size(), d, errs));
+  TEST_ASSERT_EQUAL(0, errs.size());
+  TEST_ASSERT_EQUAL(60, d.pollSeconds);
+  TEST_ASSERT_EQUAL(c.schedule.days, d.schedule.days);
+  TEST_ASSERT_EQUAL(c.schedule.onMinute, d.schedule.onMinute);
+  TEST_ASSERT_EQUAL(3, d.stations.size());
+  TEST_ASSERT_FALSE(d.touch.valid);
+}
+
+void test_config_full_and_errors() {
+  const char* j =
+      "{\"wifi\":[{\"ssid\":\"Guest\",\"password\":\"\"},{\"ssid\":\"Home\",\"password\":\"hunter22hunter\"},"
+      "{\"ssid\":\"\",\"password\":\"x\"},{\"ssid\":\"Short\",\"password\":\"abc\"}],"
+      "\"poll_seconds\":5,\"stale_seconds\":900,\"feed_url\":\"http://insecure\","
+      "\"schedule\":{\"days\":[\"mon\",\"wed\"],\"on\":\"06:30\",\"off\":\"25:00\"},"
+      "\"display\":{\"rotation\":2,\"brightness\":0,\"invert\":true},"
+      "\"touch\":{\"a\":0.1,\"b\":0,\"c\":-5,\"d\":0,\"e\":0.08,\"f\":-10},"
+      "\"tap_to_wake\":\"yes\"}";
+  Config c;
+  std::vector<ConfigError> errs;
+  TEST_ASSERT_TRUE(parseConfig(j, strlen(j), c, errs));
+  TEST_ASSERT_EQUAL(2, c.wifi.size());
+  TEST_ASSERT_EQUAL_STRING("Guest", c.wifi[0].ssid.c_str());
+  TEST_ASSERT_EQUAL_STRING("Home", c.wifi[1].ssid.c_str());
+  TEST_ASSERT_EQUAL(60, c.pollSeconds);   // 5 rejected
+  TEST_ASSERT_EQUAL(900, c.staleSeconds);
+  TEST_ASSERT_EQUAL_STRING("https://wa0rc.org/api/status", c.feedUrl.c_str());
+  TEST_ASSERT_EQUAL((1 << 1) | (1 << 3), c.schedule.days);
+  TEST_ASSERT_EQUAL(390, c.schedule.onMinute);
+  TEST_ASSERT_EQUAL(18 * 60, c.schedule.offMinute);  // 25:00 rejected
+  TEST_ASSERT_EQUAL(2, c.display.rotation);
+  TEST_ASSERT_EQUAL(200, c.display.brightness);
+  TEST_ASSERT_TRUE(c.display.invert);
+  TEST_ASSERT_TRUE(c.touch.valid);
+  TEST_ASSERT_FALSE(c.tapToWake);
+  // wifi[2].ssid, wifi[3].password, poll_seconds, feed_url, schedule.off, brightness, tap_to_wake
+  TEST_ASSERT_EQUAL(7, errs.size());
+}
+
+void test_config_bad_json_keeps_cfg() {
+  Config c;
+  c.pollSeconds = 120;
+  std::vector<ConfigError> errs;
+  TEST_ASSERT_FALSE(parseConfig("{oops", 5, c, errs));
+  TEST_ASSERT_EQUAL(120, c.pollSeconds);
+  TEST_ASSERT_EQUAL(1, errs.size());
+}
+
+void test_wifi_upsert_forget() {
+  Config c;
+  upsertWifi(c, "A", "");
+  upsertWifi(c, "B", "password1");
+  TEST_ASSERT_EQUAL_STRING("B", c.wifi[0].ssid.c_str());
+  upsertWifi(c, "A", "newpass12");
+  TEST_ASSERT_EQUAL(2, c.wifi.size());
+  TEST_ASSERT_EQUAL_STRING("A", c.wifi[0].ssid.c_str());
+  TEST_ASSERT_EQUAL_STRING("newpass12", c.wifi[0].password.c_str());
+  TEST_ASSERT_TRUE(forgetWifi(c, "A"));
+  TEST_ASSERT_FALSE(forgetWifi(c, "A"));
+  TEST_ASSERT_EQUAL(1, c.wifi.size());
+}
+
+int main() {
+  UNITY_BEGIN();
+  RUN_TEST(test_feed_live_sample);
+  RUN_TEST(test_feed_states_and_unknown);
+  RUN_TEST(test_feed_rejects_bad_documents);
+  RUN_TEST(test_iso8601);
+  RUN_TEST(test_http_date);
+  RUN_TEST(test_station_names_order_and_labels);
+  RUN_TEST(test_state_labels_colors);
+  RUN_TEST(test_schedule_weekdays);
+  RUN_TEST(test_schedule_overnight);
+  RUN_TEST(test_hhmm_weekday);
+  RUN_TEST(test_local_time_dst);
+  RUN_TEST(test_poller_interval_and_backoff);
+  RUN_TEST(test_poller_backoff_cap_long_interval);
+  RUN_TEST(test_poller_manual_rate_limit);
+  RUN_TEST(test_poller_millis_wrap);
+  RUN_TEST(test_format_and_bars);
+  RUN_TEST(test_stale);
+  RUN_TEST(test_touch_fit_roundtrip);
+  RUN_TEST(test_touch_fit_rejects_collinear);
+  RUN_TEST(test_rotation_roundtrip);
+  RUN_TEST(test_rotation_matches_lovyangfx);
+  RUN_TEST(test_config_defaults_roundtrip);
+  RUN_TEST(test_config_full_and_errors);
+  RUN_TEST(test_config_bad_json_keeps_cfg);
+  RUN_TEST(test_wifi_upsert_forget);
+  return UNITY_END();
+}

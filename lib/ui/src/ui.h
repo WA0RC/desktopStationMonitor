@@ -1,0 +1,90 @@
+// LVGL user interface. Board independent: the firmware and the host simulator
+// both drive it through UiModel (state in) and UiCallbacks (actions out).
+// Call every function from the LVGL thread only.
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "station_state.h"
+#include "touch_cal.h"
+
+namespace ui {
+
+struct Station {
+  std::string call, label, detail, rawState;
+  sdm::StationState state = sdm::StationState::Unknown;
+};
+
+enum class WifiState { NotConfigured, Connecting, Connected, Disconnected };
+
+struct Model {
+  // Wi-Fi
+  WifiState wifi = WifiState::NotConfigured;
+  std::string ssid, ip, mac;
+  int rssi = 0;
+  // Feed data
+  bool haveData = false;
+  bool stale = true;
+  std::vector<Station> stations;
+  std::string lastOkClock;   // "14:32:05", empty when the wall clock is unknown
+  uint32_t lastOkAgeSec = 0; // since the last good fetch
+  uint32_t nextInSec = 0;    // until the next scheduled fetch
+  bool fetching = false;
+  bool refreshAllowed = true;
+  int failures = 0;
+  std::string lastError;     // last failed attempt, empty after a success
+  // Info
+  std::string clock;         // "14:35", empty when unknown
+  std::vector<std::string> configErrors;
+  std::string configSource;  // "SD card", "internal memory", "defaults"
+  std::string scheduleText;  // "Mon-Fri 07:00-18:00"
+  std::string version;
+};
+
+struct ScanResult {
+  std::string ssid;
+  int rssi = 0;
+  bool open = false;
+};
+
+struct Callbacks {
+  std::function<void()> refreshNow;
+  std::function<void()> rotate;          // next rotation; app rebuilds via rebuild()
+  std::function<void()> wifiScan;        // results arrive via showScanResults()
+  std::function<void(const std::string& ssid, const std::string& password)> wifiConnect;
+  std::function<void(const std::string& ssid)> wifiForget;
+  std::function<void(const sdm::TouchCal&)> calibrated;
+  std::function<void()> calibrationStarted;
+};
+
+// Builds all screens for a display of w x h. nativeW/H and rotation are needed
+// to convert calibration targets to native panel coordinates.
+void init(int w, int h, int nativeW, int nativeH, int rotation, Callbacks cb);
+// Rebuilds the screens after a rotation change; shows the main screen.
+void rebuild(int w, int h, int rotation);
+
+void update(const Model& m);  // cheap; call about once a second
+
+void showMain();
+void showSettings();
+void showWifiSetup();   // starts a scan
+void showCalibration(); // touch calibration; app must feed raw points
+bool calibrating();
+// True while a screen other than the main one is open (setup in progress).
+bool interacting();
+// Feed one raw touch (on release) while calibrating.
+void calibrationTouch(float rawX, float rawY);
+
+// Wi-Fi setup feedback.
+void showScanResults(const std::vector<ScanResult>& nets, const std::vector<std::string>& saved);
+void showConnectResult(bool ok, const std::string& message);
+
+// Shift the main layout by a few pixels (burn-in care).
+void setShift(int dx, int dy);
+
+// For the simulator: open the password screen for `ssid`.
+void debugShowPassword(const std::string& ssid);
+
+}  // namespace ui

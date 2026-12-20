@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PLATFORMIO_VERSION: "6.1.18"
+
+jobs:
+  test:
+    name: Unit tests (native)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-native-${{ hashFiles('platformio.ini') }}
+      - run: pip install "platformio==${PLATFORMIO_VERSION}"
+      - run: pio test -e native
+
+  screenshots:
+    name: UI screenshots (simulator)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-sim-${{ hashFiles('platformio.ini') }}
+      - run: pip install "platformio==${PLATFORMIO_VERSION}" pillow
+      - run: pio run -e sim
+      - run: |
+          mkdir -p shots
+          .pio/build/sim/program shots
+          python3 tools/ppm2png.py shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-screenshots
+          path: shots/*.png
+
+  firmware:
+    name: Firmware (${{ matrix.env }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [cyd, cyd2usb]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-esp32-${{ hashFiles('platformio.ini') }}
+      - run: pip install "platformio==${PLATFORMIO_VERSION}"
+      - name: Build
+        run: |
+          export PLATFORMIO_BUILD_FLAGS="-DFW_BUILD=\\\"$(git describe --tags --always --dirty)\\\""
+          pio run -e ${{ matrix.env }}
+      - name: Collect
+        run: |
+          mkdir -p out
+          cp .pio/build/${{ matrix.env }}/firmware.bin out/desktopStationMonitor-${{ matrix.env }}-firmware.bin
+          cp .pio/build/${{ matrix.env }}/factory.bin out/desktopStationMonitor-${{ matrix.env }}-factory.bin
+          (cd out && sha256sum *.bin > SHA256SUMS-${{ matrix.env }}.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.env }}
+          path: out/*
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, firmware]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          merge-multiple: true
+          path: out
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" out/* --repo "${GITHUB_REPOSITORY}" --generate-notes

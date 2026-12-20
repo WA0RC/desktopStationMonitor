@@ -1,0 +1,10 @@
+{
+  "name": "sdm-core",
+  "version": "0.1.0",
+  "description": "Board-independent logic for the WA0RC desktop station monitor (feed, config, schedule, polling, touch calibration).",
+  "frameworks": "*",
+  "platforms": "*",
+  "dependencies": [
+    { "owner": "bblanchon", "name": "ArduinoJson", "version": "7.4.3" }
+  ]
+}

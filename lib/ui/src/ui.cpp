@@ -1,0 +1,885 @@
+#include "ui.h"
+
+#include <lvgl.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+#include "status.h"
+
+namespace ui {
+
+namespace {
+
+// ---- palette -------------------------------------------------------------------
+constexpr uint32_t kBg = 0x101418;
+constexpr uint32_t kBar = 0x1C232B;
+constexpr uint32_t kRow = 0x182028;
+constexpr uint32_t kText = 0xE8EAED;
+constexpr uint32_t kMuted = 0x9AA4AE;
+constexpr uint32_t kAccent = 0x3D8BFD;
+constexpr uint32_t kWarn = 0xE0A000;
+constexpr uint32_t kBad = 0xD32F2F;
+
+lv_color_t c(uint32_t rgb) { return lv_color_hex(rgb); }
+
+struct Fonts {
+  const lv_font_t* small;
+  const lv_font_t* body;
+  const lv_font_t* call;
+  const lv_font_t* big;
+};
+
+struct Layout {
+  int w = 320, h = 240;
+  bool portrait = false;
+  int top = 30;     // top bar height
+  int bottom = 44;  // bottom bar height
+  int pad = 4;
+  int badgeW = 84;
+  Fonts f{};
+};
+
+struct StationRow {
+  lv_obj_t* row = nullptr;
+  lv_obj_t* badge = nullptr;
+  lv_obj_t* badgeLabel = nullptr;
+  lv_obj_t* call = nullptr;
+  lv_obj_t* detail = nullptr;
+};
+
+struct State {
+  Callbacks cb;
+  Layout L;
+  int nativeW = 240, nativeH = 320, rotation = 1;
+  Model model;
+  bool haveModel = false;
+
+  // main
+  lv_obj_t* main = nullptr;
+  lv_obj_t* body = nullptr;  // shifted for burn-in care
+  lv_obj_t* title = nullptr;
+  lv_obj_t* clock = nullptr;
+  lv_obj_t* wifiIcon = nullptr;
+  lv_obj_t* bars[4] = {};
+  lv_obj_t* ssid = nullptr;
+  lv_obj_t* warn = nullptr;
+  lv_obj_t* stationArea = nullptr;
+  std::vector<StationRow> rows;
+  lv_obj_t* overlay = nullptr;
+  lv_obj_t* overlayTitle = nullptr;
+  lv_obj_t* overlayText = nullptr;
+  lv_obj_t* updated = nullptr;
+  lv_obj_t* next = nullptr;
+  lv_obj_t* refreshBtn = nullptr;
+
+  // settings
+  lv_obj_t* settings = nullptr;
+  lv_obj_t* settingsInfo = nullptr;
+  lv_obj_t* settingsErrors = nullptr;
+
+  // wifi
+  lv_obj_t* wifi = nullptr;
+  lv_obj_t* wifiStatus = nullptr;
+  lv_obj_t* wifiList = nullptr;
+  lv_obj_t* pass = nullptr;
+  lv_obj_t* passTitle = nullptr;
+  lv_obj_t* passTa = nullptr;
+  lv_obj_t* passKb = nullptr;
+  lv_obj_t* connecting = nullptr;
+  lv_obj_t* connectingSpinner = nullptr;
+  lv_obj_t* connectingText = nullptr;
+  lv_obj_t* connectingBtn = nullptr;
+  bool connectOk = false;
+  std::string pendingSsid;
+  std::vector<std::string> listSsids;  // owned strings for list event user data
+
+  // calibration
+  lv_obj_t* cal = nullptr;
+  lv_obj_t* calTarget = nullptr;
+  lv_obj_t* calText = nullptr;
+  int calStep = -1;
+  sdm::Pt calRaw[3]{};
+  sdm::Pt calDisp[3]{};
+};
+
+State S;
+
+Layout makeLayout(int w, int h) {
+  Layout L;
+  L.w = w;
+  L.h = h;
+  L.portrait = h > w;
+  const bool large = std::min(w, h) >= 400;
+  if (large) {
+    L.f = {&lv_font_montserrat_16, &lv_font_montserrat_20, &lv_font_montserrat_28, &lv_font_montserrat_28};
+    L.top = 48;
+    L.bottom = 72;
+    L.pad = 8;
+    L.badgeW = 130;
+  } else {
+    L.f = {&lv_font_montserrat_12, &lv_font_montserrat_14, &lv_font_montserrat_20, &lv_font_montserrat_28};
+    L.top = 30;
+    L.bottom = L.portrait ? 52 : 44;
+    L.pad = 4;
+    L.badgeW = L.portrait ? 80 : 84;
+  }
+  return L;
+}
+
+// Only touch the label when the text changes (avoids redrawing every second).
+void setText(lv_obj_t* l, const char* text) {
+  const char* cur = lv_label_get_text(l);
+  if (cur && std::strcmp(cur, text) == 0) return;
+  lv_label_set_text(l, text);
+}
+
+lv_obj_t* plain(lv_obj_t* parent) {
+  lv_obj_t* o = lv_obj_create(parent);
+  lv_obj_remove_style_all(o);
+  lv_obj_set_scrollable(o, false);
+  return o;
+}
+
+lv_obj_t* label(lv_obj_t* parent, const lv_font_t* f, uint32_t color, const char* text = "") {
+  lv_obj_t* l = lv_label_create(parent);
+  lv_obj_set_style_text_font(l, f, 0);
+  lv_obj_set_style_text_color(l, c(color), 0);
+  lv_label_set_text(l, text);
+  return l;
+}
+
+lv_obj_t* iconButton(lv_obj_t* parent, const char* symbol, int size, lv_event_cb_t cb) {
+  lv_obj_t* b = lv_button_create(parent);
+  lv_obj_set_size(b, size, size);
+  lv_obj_set_style_bg_color(b, c(0x2A3440), 0);
+  lv_obj_set_style_radius(b, 6, 0);
+  lv_obj_set_style_pad_all(b, 0, 0);
+  lv_obj_set_style_shadow_width(b, 0, 0);
+  lv_obj_set_ext_click_area(b, 6);
+  lv_obj_t* l = lv_label_create(b);
+  lv_label_set_text(l, symbol);
+  lv_obj_center(l);
+  if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
+  return b;
+}
+
+lv_obj_t* textButton(lv_obj_t* parent, const char* text, const lv_font_t* f, lv_event_cb_t cb, void* ud = nullptr) {
+  lv_obj_t* b = lv_button_create(parent);
+  lv_obj_set_style_bg_color(b, c(0x2A3440), 0);
+  lv_obj_set_style_radius(b, 6, 0);
+  lv_obj_set_style_shadow_width(b, 0, 0);
+  lv_obj_t* l = lv_label_create(b);
+  lv_obj_set_style_text_font(l, f, 0);
+  lv_label_set_text(l, text);
+  lv_obj_center(l);
+  if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
+  return b;
+}
+
+// Scrollable list built from a flex column (lv_list is deprecated in LVGL 9.6).
+lv_obj_t* listCreate(lv_obj_t* parent) {
+  lv_obj_t* l = lv_obj_create(parent);
+  lv_obj_remove_style_all(l);
+  lv_obj_set_flex_flow(l, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_scroll_dir(l, LV_DIR_VER);
+  lv_obj_set_style_pad_row(l, 3, 0);
+  return l;
+}
+
+void listAddText(lv_obj_t* list, const char* text) {
+  lv_obj_t* t = label(list, S.L.f.small, kMuted, text);
+  lv_obj_set_style_pad_top(t, 4, 0);
+  lv_obj_set_style_pad_left(t, 8, 0);
+}
+
+lv_obj_t* listAddButton(lv_obj_t* list, const char* icon, const char* text) {
+  const Layout& L = S.L;
+  lv_obj_t* b = lv_button_create(list);
+  lv_obj_set_size(b, lv_pct(100), L.top + 6);
+  lv_obj_set_style_bg_color(b, c(kRow), 0);
+  lv_obj_set_style_bg_color(b, c(0x2A3440), LV_STATE_PRESSED);
+  lv_obj_set_style_radius(b, 6, 0);
+  lv_obj_set_style_shadow_width(b, 0, 0);
+  lv_obj_set_style_pad_hor(b, 8, 0);
+  lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(b, 8, 0);
+  label(b, L.f.body, kMuted, icon);
+  lv_obj_t* t = label(b, L.f.body, kText, text);
+  lv_obj_set_flex_grow(t, 1);
+  lv_obj_set_height(t, lv_font_get_line_height(L.f.body));
+  lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+  return b;
+}
+
+lv_obj_t* screen() {
+  lv_obj_t* s = lv_obj_create(nullptr);
+  lv_obj_set_style_bg_color(s, c(kBg), 0);
+  lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
+  lv_obj_set_scrollable(s, false);
+  return s;
+}
+
+// Header with a back button and a title; returns the header.
+lv_obj_t* header(lv_obj_t* scr, const char* title, lv_event_cb_t back, lv_obj_t** titleOut = nullptr) {
+  const Layout& L = S.L;
+  lv_obj_t* h = plain(scr);
+  lv_obj_set_size(h, L.w, L.top);
+  lv_obj_set_style_bg_color(h, c(kBar), 0);
+  lv_obj_set_style_bg_opa(h, LV_OPA_COVER, 0);
+  lv_obj_t* b = iconButton(h, LV_SYMBOL_LEFT, L.top - 6, back);
+  lv_obj_align(b, LV_ALIGN_LEFT_MID, 3, 0);
+  lv_obj_t* t = label(h, L.f.body, kText, title);
+  lv_obj_align(t, LV_ALIGN_LEFT_MID, L.top + 6, 0);
+  lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+  lv_obj_set_width(t, L.w - 2 * L.top - 12);
+  if (titleOut) *titleOut = t;
+  return h;
+}
+
+// ---- events --------------------------------------------------------------------
+
+void onRefresh(lv_event_t*) {
+  if (S.cb.refreshNow) S.cb.refreshNow();
+}
+void onRotate(lv_event_t*) {
+  if (S.cb.rotate) S.cb.rotate();
+}
+void onSettings(lv_event_t*) { showSettings(); }
+void onBackToMain(lv_event_t*) { showMain(); }
+void onWifiSetup(lv_event_t*) { showWifiSetup(); }
+void onCalibrate(lv_event_t*) { showCalibration(); }
+void onRescan(lv_event_t*) {
+  lv_label_set_text(S.wifiStatus, "Scanning...");
+  lv_obj_clean(S.wifiList);
+  if (S.cb.wifiScan) S.cb.wifiScan();
+}
+void onBackToWifi(lv_event_t*) { lv_screen_load(S.wifi); }
+
+void startConnect(const std::string& ssid, const std::string& password) {
+  S.pendingSsid = ssid;
+  char b[96];
+  std::snprintf(b, sizeof b, "Connecting to %s...", ssid.c_str());
+  lv_label_set_text(S.connectingText, b);
+  lv_obj_set_hidden(S.connectingSpinner, false);
+  lv_obj_set_hidden(S.connectingBtn, true);
+  lv_screen_load(S.connecting);
+  if (S.cb.wifiConnect) S.cb.wifiConnect(ssid, password);
+}
+
+void openPassword(const std::string& ssid) {
+  S.pendingSsid = ssid;
+  char b[80];
+  std::snprintf(b, sizeof b, "Password: %s", ssid.c_str());
+  lv_label_set_text(S.passTitle, b);
+  lv_textarea_set_text(S.passTa, "");
+  lv_textarea_set_password_mode(S.passTa, true);
+  lv_screen_load(S.pass);
+}
+
+void onNetwork(lv_event_t* e) {
+  const auto idx = static_cast<size_t>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(e)));
+  if (idx >= S.listSsids.size()) return;
+  const std::string& entry = S.listSsids[idx];
+  // Entries are "<flag><ssid>": 'o' open, 'p' needs a password.
+  const std::string ssid = entry.substr(1);
+  if (entry[0] == 'o') startConnect(ssid, "");
+  else openPassword(ssid);
+}
+
+void onForget(lv_event_t* e) {
+  const auto idx = static_cast<size_t>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(e)));
+  if (idx >= S.listSsids.size()) return;
+  const std::string ssid = S.listSsids[idx].substr(1);
+  if (S.cb.wifiForget) S.cb.wifiForget(ssid);
+  onRescan(nullptr);
+}
+
+void onPassConnect(lv_event_t*) {
+  const std::string pw = lv_textarea_get_text(S.passTa);
+  if (pw.size() < 8) {
+    lv_label_set_text(S.passTitle, "Password: 8+ characters");
+    return;
+  }
+  startConnect(S.pendingSsid, pw);
+}
+
+void onPassKb(lv_event_t* e) {
+  const lv_event_code_t code = lv_event_get_code(e);
+  if (code == LV_EVENT_READY) onPassConnect(e);
+  else if (code == LV_EVENT_CANCEL) lv_screen_load(S.wifi);
+}
+
+void onShowPass(lv_event_t*) {
+  lv_textarea_set_password_mode(S.passTa, !lv_textarea_get_password_mode(S.passTa));
+}
+
+void onConnectDone(lv_event_t*) {
+  if (S.connectOk) showMain();
+  else lv_screen_load(S.wifi);
+}
+
+// ---- builders ------------------------------------------------------------------
+
+void buildBars(lv_obj_t* parent, int h) {
+  lv_obj_t* box = plain(parent);
+  const int bw = h >= 20 ? 4 : 3;
+  lv_obj_set_size(box, 4 * bw + 3 * 2, h);
+  for (int i = 0; i < 4; ++i) {
+    lv_obj_t* b = plain(box);
+    const int bh = h * (i + 1) / 4;
+    lv_obj_set_size(b, bw, bh);
+    lv_obj_set_pos(b, i * (bw + 2), h - bh);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(b, c(0x3A444F), 0);
+    lv_obj_set_style_radius(b, 1, 0);
+    S.bars[i] = b;
+  }
+}
+
+void buildMain() {
+  const Layout& L = S.L;
+  S.main = screen();
+  S.body = plain(S.main);
+  lv_obj_set_size(S.body, L.w, L.h);
+
+  // Top bar: WA0RC, clock, Wi-Fi, warnings, rotate, settings.
+  lv_obj_t* top = plain(S.body);
+  lv_obj_set_size(top, L.w, L.top);
+  lv_obj_set_style_bg_color(top, c(kBar), 0);
+  lv_obj_set_style_bg_opa(top, LV_OPA_COVER, 0);
+  lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_left(top, L.pad + 2, 0);
+  lv_obj_set_style_pad_right(top, 3, 0);
+  lv_obj_set_style_pad_column(top, L.pad + 2, 0);
+  S.title = label(top, L.f.body, kText, "WA0RC");
+  S.clock = label(top, L.f.body, kMuted, "");
+  S.wifiIcon = label(top, L.f.body, kMuted, LV_SYMBOL_WIFI);
+  buildBars(top, L.top / 2);
+  S.ssid = label(top, L.f.small, kMuted, "");
+  lv_label_set_long_mode(S.ssid, LV_LABEL_LONG_DOT);
+  lv_obj_set_height(S.ssid, lv_font_get_line_height(L.f.small));
+  lv_obj_set_flex_grow(S.ssid, 1);
+  S.warn = label(top, L.f.body, kWarn, LV_SYMBOL_WARNING);
+  lv_obj_set_hidden(S.warn, true);
+  iconButton(top, LV_SYMBOL_LOOP, L.top - 6, onRotate);
+  iconButton(top, LV_SYMBOL_SETTINGS, L.top - 6, onSettings);
+
+  // Station area.
+  const int areaH = L.h - L.top - L.bottom;
+  S.stationArea = plain(S.body);
+  lv_obj_set_size(S.stationArea, L.w, areaH);
+  lv_obj_set_pos(S.stationArea, 0, L.top);
+  lv_obj_set_flex_flow(S.stationArea, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_all(S.stationArea, L.pad, 0);
+  lv_obj_set_style_pad_row(S.stationArea, L.pad, 0);
+  S.rows.clear();
+
+  // NO DATA / waiting overlay over the station area.
+  S.overlay = plain(S.body);
+  lv_obj_set_size(S.overlay, L.w - 2 * L.pad, areaH - 2 * L.pad);
+  lv_obj_set_pos(S.overlay, L.pad, L.top + L.pad);
+  lv_obj_set_style_bg_color(S.overlay, c(0x2B2F33), 0);
+  lv_obj_set_style_bg_opa(S.overlay, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(S.overlay, 8, 0);
+  lv_obj_set_flex_flow(S.overlay, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(S.overlay, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(S.overlay, L.pad + 2, 0);
+  lv_obj_set_style_pad_hor(S.overlay, 8, 0);
+  S.overlayTitle = label(S.overlay, L.f.big, kText, "NO DATA");
+  S.overlayText = label(S.overlay, L.f.body, kMuted, "");
+  lv_label_set_long_mode(S.overlayText, LV_LABEL_LONG_WRAP);
+  lv_obj_set_width(S.overlayText, L.w - 2 * L.pad - 16);
+  lv_obj_set_style_text_align(S.overlayText, LV_TEXT_ALIGN_CENTER, 0);
+
+  // Bottom bar: last / next update and Refresh.
+  lv_obj_t* bot = plain(S.body);
+  lv_obj_set_size(bot, L.w, L.bottom);
+  lv_obj_set_pos(bot, 0, L.h - L.bottom);
+  lv_obj_set_style_bg_color(bot, c(kBar), 0);
+  lv_obj_set_style_bg_opa(bot, LV_OPA_COVER, 0);
+  const bool large = std::min(L.w, L.h) >= 400;
+  const int btnW = large ? 150 : (L.portrait ? 76 : 92);
+  lv_obj_t* textCol = plain(bot);
+  lv_obj_set_size(textCol, L.w - btnW - 3 * L.pad - 2, L.bottom);
+  lv_obj_set_pos(textCol, L.pad + 2, 0);
+  lv_obj_set_flex_flow(textCol, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(textCol, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+  lv_obj_set_style_pad_row(textCol, 2, 0);
+  S.updated = label(textCol, L.f.small, kText, "");
+  S.next = label(textCol, L.f.small, kMuted, "");
+  // Exactly one line each: wrapping would push text out of the bar.
+  for (lv_obj_t* l : {S.updated, S.next}) {
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_set_size(l, lv_pct(100), lv_font_get_line_height(L.f.small));
+  }
+  S.refreshBtn = lv_button_create(bot);
+  lv_obj_set_size(S.refreshBtn, btnW, L.bottom - 2 * L.pad - 2);
+  lv_obj_align(S.refreshBtn, LV_ALIGN_RIGHT_MID, -L.pad, 0);
+  lv_obj_set_style_bg_color(S.refreshBtn, c(kAccent), 0);
+  lv_obj_set_style_bg_color(S.refreshBtn, c(0x2A3440), LV_STATE_DISABLED);
+  lv_obj_set_style_radius(S.refreshBtn, 6, 0);
+  lv_obj_set_style_shadow_width(S.refreshBtn, 0, 0);
+  lv_obj_set_style_pad_all(S.refreshBtn, 0, 0);
+  lv_obj_t* rl = lv_label_create(S.refreshBtn);
+  lv_obj_set_style_text_font(rl, L.f.body, 0);
+  lv_label_set_text(rl, LV_SYMBOL_REFRESH " Refresh");
+  if (L.portrait) lv_label_set_text(rl, LV_SYMBOL_REFRESH " Now");
+  lv_obj_center(rl);
+  lv_obj_add_event_cb(S.refreshBtn, onRefresh, LV_EVENT_CLICKED, nullptr);
+}
+
+StationRow makeRow(int rowH) {
+  const Layout& L = S.L;
+  StationRow r;
+  r.row = plain(S.stationArea);
+  lv_obj_set_size(r.row, lv_pct(100), rowH);
+  lv_obj_set_style_bg_color(r.row, c(kRow), 0);
+  lv_obj_set_style_bg_opa(r.row, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(r.row, 6, 0);
+  lv_obj_set_style_pad_all(r.row, L.pad, 0);
+  lv_obj_set_style_pad_column(r.row, L.pad + 2, 0);
+  lv_obj_set_flex_flow(r.row, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(r.row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+  r.badge = plain(r.row);
+  lv_obj_set_size(r.badge, L.badgeW, std::min(rowH - 2 * L.pad, L.portrait ? 44 : 36));
+  lv_obj_set_style_radius(r.badge, 5, 0);
+  lv_obj_set_style_bg_opa(r.badge, LV_OPA_COVER, 0);
+  r.badgeLabel = label(r.badge, L.f.small, 0xFFFFFF, "");
+  lv_obj_center(r.badgeLabel);
+
+  lv_obj_t* col = plain(r.row);
+  lv_obj_set_height(col, lv_pct(100));
+  lv_obj_set_flex_grow(col, 1);
+  lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+  lv_obj_set_style_pad_row(col, 1, 0);
+  r.call = label(col, L.f.call, kText, "");
+  lv_obj_set_size(r.call, lv_pct(100), lv_font_get_line_height(L.f.call));
+  lv_label_set_long_mode(r.call, LV_LABEL_LONG_DOT);
+  r.detail = label(col, L.f.small, kMuted, "");
+  // Fixed height so every row lines up; portrait rows are tall enough for two lines.
+  const int callH = lv_font_get_line_height(L.f.call);
+  const int lineH = lv_font_get_line_height(L.f.small);
+  const int avail = rowH - 2 * L.pad - callH - 1;
+  const int lines = std::max(1, std::min(2, avail / lineH));
+  lv_obj_set_size(r.detail, lv_pct(100), lines * lineH);
+  lv_label_set_long_mode(r.detail, LV_LABEL_LONG_DOT);
+  return r;
+}
+
+void buildSettings() {
+  const Layout& L = S.L;
+  S.settings = screen();
+  header(S.settings, "Settings", onBackToMain);
+  lv_obj_t* body = lv_obj_create(S.settings);
+  lv_obj_remove_style_all(body);
+  lv_obj_set_size(body, L.w, L.h - L.top);
+  lv_obj_set_pos(body, 0, L.top);
+  lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_all(body, L.pad + 4, 0);
+  lv_obj_set_style_pad_row(body, L.pad + 2, 0);
+  lv_obj_set_scroll_dir(body, LV_DIR_VER);
+  lv_obj_set_style_pad_bottom(body, L.pad + 10, 0);
+  lv_obj_set_style_width(body, 3, LV_PART_SCROLLBAR);
+  lv_obj_set_style_bg_color(body, c(kMuted), LV_PART_SCROLLBAR);
+  lv_obj_set_style_bg_opa(body, LV_OPA_70, LV_PART_SCROLLBAR);
+  lv_obj_set_scrollbar_mode(body, LV_SCROLLBAR_MODE_AUTO);
+  const int contentW = L.w - 2 * (L.pad + 4);
+
+  lv_obj_t* btns = plain(body);
+  lv_obj_set_size(btns, lv_pct(100), LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW_WRAP);
+  lv_obj_set_style_pad_column(btns, L.pad + 2, 0);
+  lv_obj_set_style_pad_row(btns, L.pad + 2, 0);
+  // CYD sizes: one full-width button per row (text clips otherwise). Wide: buttons grow to fill each row.
+  lv_obj_t* bs[3] = {textButton(btns, LV_SYMBOL_WIFI " Wi-Fi setup", L.f.body, onWifiSetup),
+                     textButton(btns, LV_SYMBOL_LOOP " Rotate", L.f.body, onRotate),
+                     textButton(btns, LV_SYMBOL_EDIT " Calibrate touch", L.f.body, onCalibrate)};
+  for (lv_obj_t* b : bs) {
+    if (L.w <= 320) lv_obj_set_width(b, lv_pct(100));
+    else lv_obj_set_flex_grow(b, 1);
+  }
+
+  S.settingsInfo = label(body, L.f.small, kText, "");
+  lv_obj_set_width(S.settingsInfo, contentW);
+  lv_label_set_long_mode(S.settingsInfo, LV_LABEL_LONG_WRAP);
+  S.settingsErrors = label(body, L.f.small, kWarn, "");
+  lv_obj_set_width(S.settingsErrors, contentW);
+  lv_label_set_long_mode(S.settingsErrors, LV_LABEL_LONG_WRAP);
+}
+
+void buildWifi() {
+  const Layout& L = S.L;
+  S.wifi = screen();
+  lv_obj_t* h = header(S.wifi, "Wi-Fi setup", onBackToMain);
+  lv_obj_t* rs = iconButton(h, LV_SYMBOL_REFRESH, L.top - 6, onRescan);
+  lv_obj_align(rs, LV_ALIGN_RIGHT_MID, -3, 0);
+  S.wifiStatus = label(S.wifi, L.f.small, kMuted, "");
+  lv_obj_set_pos(S.wifiStatus, L.pad + 4, L.top + 4);
+  S.wifiList = listCreate(S.wifi);
+  const int listTop = L.top + 22;
+  lv_obj_set_size(S.wifiList, L.w, L.h - listTop);
+  lv_obj_set_pos(S.wifiList, 0, listTop);
+  lv_obj_set_style_pad_all(S.wifiList, L.pad, 0);
+
+  // Password entry.
+  S.pass = screen();
+  lv_obj_t* ph = header(S.pass, "Password", onBackToWifi, &S.passTitle);
+  lv_obj_t* eye = iconButton(ph, LV_SYMBOL_EYE_OPEN, L.top - 6, onShowPass);
+  lv_obj_align(eye, LV_ALIGN_RIGHT_MID, -3, 0);
+  S.passTa = lv_textarea_create(S.pass);
+  lv_textarea_set_one_line(S.passTa, true);
+  lv_textarea_set_password_mode(S.passTa, true);
+  lv_textarea_set_max_length(S.passTa, 63);
+  lv_textarea_set_placeholder_text(S.passTa, "Wi-Fi password");
+  const int taH = L.f.body == &lv_font_montserrat_14 ? 36 : 48;
+  lv_obj_set_size(S.passTa, L.w - 2 * L.pad, taH);
+  lv_obj_set_pos(S.passTa, L.pad, L.top + L.pad);
+  S.passKb = lv_keyboard_create(S.pass);
+  lv_obj_set_size(S.passKb, L.w, L.h - L.top - taH - 2 * L.pad);
+  lv_obj_align(S.passKb, LV_ALIGN_BOTTOM_MID, 0, 0);
+  lv_keyboard_set_textarea(S.passKb, S.passTa);
+  lv_obj_add_event_cb(S.passKb, onPassKb, LV_EVENT_READY, nullptr);
+  lv_obj_add_event_cb(S.passKb, onPassKb, LV_EVENT_CANCEL, nullptr);
+
+  // Connecting / result.
+  S.connecting = screen();
+  lv_obj_set_flex_flow(S.connecting, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(S.connecting, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(S.connecting, 12, 0);
+  S.connectingSpinner = lv_spinner_create(S.connecting);
+  lv_obj_set_size(S.connectingSpinner, 48, 48);
+  S.connectingText = label(S.connecting, L.f.body, kText, "");
+  lv_label_set_long_mode(S.connectingText, LV_LABEL_LONG_WRAP);
+  lv_obj_set_width(S.connectingText, L.w - 24);
+  lv_obj_set_style_text_align(S.connectingText, LV_TEXT_ALIGN_CENTER, 0);
+  S.connectingBtn = textButton(S.connecting, "OK", L.f.body, onConnectDone);
+  lv_obj_set_width(S.connectingBtn, 100);
+  lv_obj_set_style_bg_color(S.connectingBtn, c(kAccent), 0);
+  lv_obj_set_hidden(S.connectingBtn, true);
+}
+
+void buildCalibration() {
+  const Layout& L = S.L;
+  S.cal = screen();
+  lv_obj_set_style_bg_color(S.cal, c(0x000000), 0);
+  S.calText = label(S.cal, L.f.body, kText, "");
+  lv_obj_set_width(S.calText, L.w - 40);
+  lv_label_set_long_mode(S.calText, LV_LABEL_LONG_WRAP);
+  lv_obj_set_style_text_align(S.calText, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_align(S.calText, LV_ALIGN_CENTER, 0, 0);
+  // Crosshair: two thin bars and a ring.
+  S.calTarget = plain(S.cal);
+  lv_obj_set_size(S.calTarget, 31, 31);
+  lv_obj_t* hbar = plain(S.calTarget);
+  lv_obj_set_size(hbar, 31, 3);
+  lv_obj_align(hbar, LV_ALIGN_CENTER, 0, 0);
+  lv_obj_t* vbar = plain(S.calTarget);
+  lv_obj_set_size(vbar, 3, 31);
+  lv_obj_align(vbar, LV_ALIGN_CENTER, 0, 0);
+  for (lv_obj_t* o : {hbar, vbar}) {
+    lv_obj_set_style_bg_color(o, c(0xFF4040), 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+  }
+  lv_obj_t* ring = plain(S.calTarget);
+  lv_obj_set_size(ring, 17, 17);
+  lv_obj_align(ring, LV_ALIGN_CENTER, 0, 0);
+  lv_obj_set_style_border_color(ring, c(0xFFFFFF), 0);
+  lv_obj_set_style_border_width(ring, 2, 0);
+  lv_obj_set_style_radius(ring, LV_RADIUS_CIRCLE, 0);
+}
+
+void buildAll(int w, int h) {
+  S.L = makeLayout(w, h);
+  buildMain();
+  buildSettings();
+  buildWifi();
+  buildCalibration();
+}
+
+void deleteAll() {
+  for (lv_obj_t** o : {&S.main, &S.settings, &S.wifi, &S.pass, &S.connecting, &S.cal}) {
+    if (*o) lv_obj_delete(*o);
+    *o = nullptr;
+  }
+  S.rows.clear();
+}
+
+void setCalStep(int step) {
+  const Layout& L = S.L;
+  S.calStep = step;
+  // Targets 12% in from the corners: top-left, top-right, bottom-left.
+  const int mx = L.w * 12 / 100, my = L.h * 12 / 100;
+  const sdm::Pt pts[3] = {{float(mx), float(my)}, {float(L.w - 1 - mx), float(my)}, {float(mx), float(L.h - 1 - my)}};
+  S.calDisp[step] = pts[step];
+  lv_obj_set_pos(S.calTarget, int(pts[step].x) - 15, int(pts[step].y) - 15);
+  char b[96];
+  std::snprintf(b, sizeof b, "Touch calibration\nTap the center of the red cross (%d of 3)", step + 1);
+  lv_label_set_text(S.calText, b);
+}
+
+std::string wifiLine(const Model& m) {
+  switch (m.wifi) {
+    case WifiState::Connected: return m.ssid;
+    case WifiState::Connecting: return m.ssid.empty() ? "Connecting..." : "Connecting " + m.ssid;
+    case WifiState::Disconnected: return "Wi-Fi lost";
+    default: return "No Wi-Fi";
+  }
+}
+
+}  // namespace
+
+// ---- public API ------------------------------------------------------------------
+
+void init(int w, int h, int nativeW, int nativeH, int rotation, Callbacks cb) {
+  S.cb = std::move(cb);
+  S.nativeW = nativeW;
+  S.nativeH = nativeH;
+  S.rotation = rotation;
+  lv_display_t* d = lv_display_get_default();
+  lv_theme_t* th = lv_theme_default_init(d, c(kAccent), c(kWarn), true, &lv_font_montserrat_14);
+  lv_display_set_theme(d, th);
+  buildAll(w, h);
+  lv_screen_load(S.main);
+}
+
+void rebuild(int w, int h, int rotation) {
+  S.rotation = rotation;
+  lv_obj_t* tmp = screen();  // something must stay loaded while we delete
+  lv_screen_load(tmp);
+  deleteAll();
+  buildAll(w, h);
+  lv_screen_load(S.main);
+  lv_obj_delete(tmp);
+  if (S.haveModel) {
+    Model m = S.model;
+    S.haveModel = false;
+    update(m);
+  }
+}
+
+void update(const Model& m) {
+  const Layout& L = S.L;
+  const bool rowsChanged = !S.haveModel || m.stations.size() != S.model.stations.size();
+  S.model = m;
+  S.haveModel = true;
+
+  // Top bar.
+  setText(S.clock, m.clock.c_str());
+  setText(S.ssid, wifiLine(m).c_str());
+  const int bars = m.wifi == WifiState::Connected ? sdm::rssiBars(m.rssi) : 0;
+  const uint32_t barOn = bars >= 2 ? 0x4CC26A : kWarn;
+  for (int i = 0; i < 4; ++i) lv_obj_set_style_bg_color(S.bars[i], c(i < bars ? barOn : 0x3A444F), 0);
+  lv_obj_set_style_text_color(S.wifiIcon, c(m.wifi == WifiState::Connected ? kText : kBad), 0);
+  if (m.configErrors.empty()) lv_obj_set_hidden(S.warn, true);
+  else lv_obj_set_hidden(S.warn, false);
+
+  // Stations.
+  if (rowsChanged) {
+    lv_obj_clean(S.stationArea);
+    S.rows.clear();
+    const int n = std::max<int>(1, static_cast<int>(m.stations.size()));
+    const int areaH = L.h - L.top - L.bottom - 2 * L.pad;
+    const int rowH = (areaH - (n - 1) * L.pad) / n;
+    for (size_t i = 0; i < m.stations.size(); ++i) S.rows.push_back(makeRow(rowH));
+  }
+  for (size_t i = 0; i < m.stations.size() && i < S.rows.size(); ++i) {
+    const Station& st = m.stations[i];
+    StationRow& r = S.rows[i];
+    lv_obj_set_style_bg_color(r.badge, c(sdm::stateColor(st.state)), 0);
+    lv_obj_set_style_text_color(r.badgeLabel, c(sdm::stateTextColor(st.state)), 0);
+    const char* badge = sdm::stateLabel(st.state);
+    std::string unknownText;
+    if (st.state == sdm::StationState::Unknown && !st.rawState.empty()) {
+      unknownText = st.rawState;
+      badge = unknownText.c_str();
+    }
+    setText(r.badgeLabel, badge);
+    setText(r.call, st.call.c_str());
+    std::string sub = st.label;
+    if (!st.detail.empty()) sub += sub.empty() ? st.detail : " - " + st.detail;
+    setText(r.detail, sub.c_str());
+  }
+
+  // Overlay: shown when the data can't be trusted.
+  if (m.haveData && !m.stale) {
+    lv_obj_set_hidden(S.overlay, true);
+  } else {
+    lv_obj_set_hidden(S.overlay, false);
+    std::string text;
+    if (m.wifi == WifiState::NotConfigured) {
+      setText(S.overlayTitle, "Set up Wi-Fi");
+      text = "Tap " LV_SYMBOL_SETTINGS " then Wi-Fi setup.";
+    } else if (!m.haveData && m.wifi != WifiState::Connected) {
+      setText(S.overlayTitle, "NO DATA");
+      text = "Waiting for Wi-Fi";
+    } else if (!m.haveData && m.fetching) {
+      setText(S.overlayTitle, "Loading...");
+      text = "Fetching station status";
+    } else {
+      setText(S.overlayTitle, "NO DATA");
+      text = m.haveData ? "Last good data " + sdm::formatAge(m.lastOkAgeSec) + " ago"
+                        : "No station data yet";
+      if (!m.lastError.empty()) text += "\n" + m.lastError;
+    }
+    setText(S.overlayText, text.c_str());
+  }
+
+  // Bottom bar.
+  // Narrow layouts get shorter wording so each line fits without wrapping.
+  const bool narrow = L.w < 300;
+  const bool overlayShown = !(m.haveData && !m.stale);
+  std::string up;
+  if (!m.haveData) {
+    up = "Not updated yet";
+  } else if (!m.lastOkClock.empty() && !narrow) {
+    up = "Updated " + m.lastOkClock + " (" + sdm::formatAge(m.lastOkAgeSec) + " ago)";
+  } else if (!m.lastOkClock.empty()) {
+    up = "Updated " + m.lastOkClock;
+  } else {
+    up = "Updated " + sdm::formatAge(m.lastOkAgeSec) + " ago";
+  }
+  std::string nx;
+  if (m.fetching) {
+    nx = "Updating now...";
+  } else if (m.wifi == WifiState::NotConfigured) {
+    nx = "Waiting for Wi-Fi setup";
+  } else if (m.wifi != WifiState::Connected) {
+    nx = narrow ? "Waiting for Wi-Fi" : "Next update when Wi-Fi connects";
+  } else if (m.failures > 0) {
+    nx = (narrow ? "Retry " : "Retry in ") + sdm::formatCountdown(m.nextInSec);
+    // The NO DATA panel already shows the error; don't repeat it here.
+    if (!overlayShown && !m.lastError.empty()) nx += ": " + m.lastError;
+  } else if (narrow && m.haveData) {
+    nx = sdm::formatAge(m.lastOkAgeSec) + " ago, next " + sdm::formatCountdown(m.nextInSec);
+  } else {
+    nx = "Next update in " + sdm::formatCountdown(m.nextInSec);
+  }
+  setText(S.updated, up.c_str());
+  setText(S.next, nx.c_str());
+  lv_obj_set_style_text_color(S.next, c(m.failures > 0 ? kWarn : kMuted), 0);
+  if (m.refreshAllowed && !m.fetching && m.wifi == WifiState::Connected)
+    lv_obj_remove_state(S.refreshBtn, LV_STATE_DISABLED);
+  else
+    lv_obj_add_state(S.refreshBtn, LV_STATE_DISABLED);
+
+  // Settings info.
+  std::string info;
+  info += "Wi-Fi: " + (m.wifi == WifiState::Connected ? m.ssid : wifiLine(m)) + "\n";
+  if (m.wifi == WifiState::Connected) {
+    info += "IP: " + m.ip + "   Signal: " + std::to_string(m.rssi) + " dBm\n";
+  }
+  info += "MAC: " + m.mac + "\n";
+  info += "Screen on: " + m.scheduleText + "\n";
+  info += "Config: " + m.configSource + "\n";
+  info += "Firmware: " + m.version;
+  setText(S.settingsInfo, info.c_str());
+  std::string errs;
+  for (const auto& e : m.configErrors) errs += LV_SYMBOL_WARNING " " + e + "\n";
+  setText(S.settingsErrors, errs.c_str());
+}
+
+void showMain() { lv_screen_load(S.main); }
+void showSettings() { lv_screen_load(S.settings); }
+
+void showWifiSetup() {
+  lv_screen_load(S.wifi);
+  onRescan(nullptr);
+}
+
+void showCalibration() {
+  if (S.cb.calibrationStarted) S.cb.calibrationStarted();
+  lv_screen_load(S.cal);
+  setCalStep(0);
+}
+
+bool calibrating() { return S.calStep >= 0 && lv_screen_active() == S.cal; }
+
+bool interacting() { return S.main && lv_screen_active() != S.main; }
+
+void calibrationTouch(float rawX, float rawY) {
+  if (!calibrating()) return;
+  S.calRaw[S.calStep] = {rawX, rawY};
+  if (S.calStep < 2) {
+    setCalStep(S.calStep + 1);
+    return;
+  }
+  sdm::Pt native[3];
+  for (int i = 0; i < 3; ++i)
+    sdm::displayToNative(S.rotation, S.nativeW, S.nativeH, S.calDisp[i].x, S.calDisp[i].y, native[i].x, native[i].y);
+  sdm::TouchCal cal = sdm::fitTouchCal(S.calRaw, native);
+  if (!cal.valid) {
+    setCalStep(0);
+    lv_label_set_text(S.calText, "Those taps didn't fit. Again:\nTap the center of the red cross (1 of 3)");
+    return;
+  }
+  S.calStep = -1;
+  if (S.cb.calibrated) S.cb.calibrated(cal);
+  showMain();
+}
+
+void showScanResults(const std::vector<ScanResult>& nets, const std::vector<std::string>& saved) {
+  const Layout& L = S.L;
+  lv_obj_clean(S.wifiList);
+  S.listSsids.clear();
+  S.listSsids.reserve(saved.size() + nets.size());
+  if (!saved.empty()) {
+    listAddText(S.wifiList, "Saved (tap " LV_SYMBOL_TRASH " to forget)");
+    for (const auto& s : saved) {
+      S.listSsids.push_back("p" + s);
+      const uintptr_t idx = S.listSsids.size() - 1;
+      lv_obj_t* b = listAddButton(S.wifiList, LV_SYMBOL_OK, s.c_str());
+      lv_obj_t* del = iconButton(b, LV_SYMBOL_TRASH, L.top - 8, nullptr);
+      lv_obj_set_ignore_layout(del, true);
+      lv_obj_align(del, LV_ALIGN_RIGHT_MID, 0, 0);
+      lv_obj_add_event_cb(del, onForget, LV_EVENT_CLICKED, reinterpret_cast<void*>(idx));
+    }
+  }
+  listAddText(S.wifiList, "Networks in range");
+  // Strongest first, one entry per SSID.
+  std::vector<ScanResult> sorted = nets;
+  std::sort(sorted.begin(), sorted.end(), [](const ScanResult& a, const ScanResult& b) { return a.rssi > b.rssi; });
+  std::vector<std::string> seen;
+  for (const auto& n : sorted) {
+    if (n.ssid.empty() || std::find(seen.begin(), seen.end(), n.ssid) != seen.end()) continue;
+    seen.push_back(n.ssid);
+    S.listSsids.push_back(std::string(n.open ? "o" : "p") + n.ssid);
+    const uintptr_t idx = S.listSsids.size() - 1;
+    char text[64];
+    const bool isSaved = std::find(saved.begin(), saved.end(), n.ssid) != saved.end();
+    std::snprintf(text, sizeof text, "%s%s%s", n.ssid.c_str(), n.open ? " (open)" : "", isSaved ? " (saved)" : "");
+    lv_obj_t* b = listAddButton(S.wifiList, LV_SYMBOL_WIFI, text);
+    // Signal strength on the right, coloured like the top-bar bars.
+    const int bars = sdm::rssiBars(n.rssi);
+    char sig[16];
+    std::snprintf(sig, sizeof sig, "%d dBm", n.rssi);
+    label(b, L.f.small, bars >= 3 ? 0x4CC26A : (bars == 2 ? kMuted : kWarn), sig);
+    lv_obj_add_event_cb(b, onNetwork, LV_EVENT_CLICKED, reinterpret_cast<void*>(idx));
+  }
+  char st[48];
+  if (seen.empty()) std::snprintf(st, sizeof st, "No networks found. Tap " LV_SYMBOL_REFRESH " to scan again.");
+  else std::snprintf(st, sizeof st, "%u networks found", static_cast<unsigned>(seen.size()));
+  lv_label_set_text(S.wifiStatus, st);
+}
+
+void showConnectResult(bool ok, const std::string& message) {
+  S.connectOk = ok;
+  lv_obj_set_hidden(S.connectingSpinner, true);
+  lv_obj_set_hidden(S.connectingBtn, false);
+  lv_label_set_text(S.connectingText, message.c_str());
+  lv_obj_set_style_text_color(S.connectingText, c(ok ? 0x4CC26A : kWarn), 0);
+  if (lv_screen_active() != S.connecting) lv_screen_load(S.connecting);
+}
+
+void setShift(int dx, int dy) {
+  if (S.body) lv_obj_set_pos(S.body, dx, dy);
+}
+
+void debugShowPassword(const std::string& ssid) { openPassword(ssid); }
+
+}  // namespace ui

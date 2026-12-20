@@ -1,0 +1,28 @@
+{
+  "wifi": [
+    { "ssid": "Building-Guest", "password": "" },
+    { "ssid": "Home-WiFi", "password": "your-home-password" }
+  ],
+  "feed_url": "https://wa0rc.org/api/status",
+  "poll_seconds": 60,
+  "stale_seconds": 600,
+  "timezone": "CST6CDT,M3.2.0,M11.1.0",
+  "schedule": {
+    "enabled": true,
+    "days": ["mon", "tue", "wed", "thu", "fri"],
+    "on": "07:00",
+    "off": "18:00"
+  },
+  "tap_to_wake": false,
+  "display": {
+    "rotation": 1,
+    "brightness": 200,
+    "invert": false,
+    "bgr": false
+  },
+  "stations": [
+    { "call": "WA0RC-B", "label": "D-STAR" },
+    { "call": "KD0JWD", "label": "DMR" },
+    { "call": "KD0JWD-5", "label": "APRS iGate" }
+  ]
+}

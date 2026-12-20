@@ -1,0 +1,47 @@
+// Parser for the WA0RC status feed:
+// {"generated_at":"2026-12-20T03:39:52.185Z",
+//  "stations":{"WA0RC-B":{"state":"on_air","detail":"...","dashboard":"https://..."}, ...}}
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "station_state.h"
+
+namespace sdm {
+
+struct Station {
+  std::string call;      // feed key, e.g. "WA0RC-B"
+  std::string label;     // display mode label from config, e.g. "D-STAR" (may be empty)
+  std::string rawState;  // feed text, shown when state is Unknown
+  std::string detail;
+  StationState state = StationState::Unknown;
+};
+
+struct Feed {
+  int64_t generatedAt = -1;  // epoch seconds, -1 if missing/unparseable
+  std::vector<Station> stations;
+};
+
+// Parses `json` into `out`. Returns false (and sets `err`) when the document
+// isn't a usable feed. Stations keep the feed's order.
+bool parseFeed(const char* json, size_t len, Feed& out, std::string& err);
+
+// ISO 8601 UTC/offset timestamp ("2026-12-20T03:39:52.185Z", "...+00:00")
+// to epoch seconds; -1 on error.
+int64_t parseIso8601(const char* s);
+
+// HTTP Date header ("Sun, 20 Dec 2026 04:10:00 GMT", RFC 7231 IMF-fixdate)
+// to epoch seconds; -1 on error. Used to set the clock when NTP is blocked.
+int64_t parseHttpDate(const char* s);
+
+struct StationName {
+  std::string call;
+  std::string label;
+};
+
+// Orders stations by `names` (configured calls first, in config order, with
+// their labels); stations not in `names` follow in feed order.
+void applyStationNames(Feed& feed, const std::vector<StationName>& names);
+
+}  // namespace sdm
