@@ -33,12 +33,17 @@ bool writeFileAtomic(const char* path, const std::string& data) {
   if (!SD.exists(kDir)) SD.mkdir(kDir);
   const std::string tmp = std::string(path) + ".tmp";
   File f = SD.open(tmp.c_str(), FILE_WRITE);
-  if (!f) return false;
+  if (!f) {
+    Serial.printf("config: can't open %s for writing\n", tmp.c_str());
+    return false;
+  }
   const size_t w = f.write(reinterpret_cast<const uint8_t*>(data.data()), data.size());
   f.close();
   if (w != data.size()) return false;
   if (SD.exists(path)) SD.remove(path);
-  return SD.rename(tmp.c_str(), path);
+  const bool ok = SD.rename(tmp.c_str(), path);
+  if (!ok) Serial.printf("config: rename %s -> %s failed\n", tmp.c_str(), path);
+  return ok;
 }
 
 bool readNvs(std::string& out) {
@@ -56,40 +61,61 @@ bool writeNvs(const std::string& data) {
   if (!p.begin(kNvsNs, false)) return false;
   const size_t n = p.putString(kNvsKey, data.c_str());
   p.end();
+  if (n != data.size()) Serial.printf("config: NVS write failed (%u of %u bytes)\n", (unsigned)n, (unsigned)data.size());
   return n == data.size();
 }
 
 }  // namespace
 
 Source load(sdm::Config& cfg, std::vector<sdm::ConfigError>& errors) {
+  // Internal copy first.
+  sdm::Config nvsCfg = cfg;
+  bool haveNvs = false;
   std::string text;
-  if (board::sdMounted()) {
-    if (readFile(kConfigPath, text)) {
-      std::vector<sdm::ConfigError> errs;
-      if (sdm::parseConfig(text.data(), text.size(), cfg, errs)) {
-        errors.insert(errors.end(), errs.begin(), errs.end());
-        writeNvs(sdm::serializeConfig(cfg));
-        return Source::SdCard;
-      }
-      // Unreadable file: keep it for the user, fall back to the NVS copy.
-      errors.insert(errors.end(), errs.begin(), errs.end());
-      SD.remove("/wa0rc/config.bad.json");
-      SD.rename(kConfigPath, "/wa0rc/config.bad.json");
-      errors.push_back({"config.json", "renamed to config.bad.json; using the last good settings"});
-    }
-  }
-  Source src = Source::Defaults;
   if (readNvs(text)) {
     std::vector<sdm::ConfigError> errs;
-    if (sdm::parseConfig(text.data(), text.size(), cfg, errs)) src = Source::Nvs;
+    haveNvs = sdm::parseConfig(text.data(), text.size(), nvsCfg, errs);
+  }
+  Serial.printf("config: internal copy %s (rev %d)\n", haveNvs ? "found" : "none", haveNvs ? nvsCfg.rev : -1);
+
+  if (board::sdMounted() && readFile(kConfigPath, text)) {
+    sdm::Config sdCfg = cfg;
+    std::vector<sdm::ConfigError> errs;
+    if (sdm::parseConfig(text.data(), text.size(), sdCfg, errs)) {
+      Serial.printf("config: SD copy rev %d\n", sdCfg.rev);
+      // The SD file wins unless the internal copy is newer, which means an
+      // SD write failed after on-screen changes. Editing the file on a PC
+      // keeps its rev, so a tie goes to the SD card.
+      if (haveNvs && nvsCfg.rev > sdCfg.rev) {
+        cfg = nvsCfg;
+        errors.push_back({"config.json", "older than internal settings (SD write failed?); rewriting it"});
+        std::string err;
+        save(cfg, err);
+        return Source::Nvs;
+      }
+      errors.insert(errors.end(), errs.begin(), errs.end());
+      cfg = sdCfg;
+      writeNvs(sdm::serializeConfig(cfg));
+      return Source::SdCard;
+    }
+    errors.insert(errors.end(), errs.begin(), errs.end());
+    SD.remove("/wa0rc/config.bad.json");
+    SD.rename(kConfigPath, "/wa0rc/config.bad.json");
+    errors.push_back({"config.json", "renamed to config.bad.json; using the last good settings"});
+  }
+  Source src = Source::Defaults;
+  if (haveNvs) {
+    cfg = nvsCfg;
+    src = Source::Nvs;
   }
   if (board::sdMounted() && !SD.exists(kConfigPath)) {
-    writeFileAtomic(kConfigPath, sdm::serializeConfig(cfg));
+    if (!writeFileAtomic(kConfigPath, sdm::serializeConfig(cfg))) Serial.println("config: SD write FAILED");
   }
   return src;
 }
 
-bool save(const sdm::Config& cfg, std::string& error) {
+bool save(const sdm::Config& cfgIn, std::string& error) {
+  sdm::Config cfg = cfgIn;
   const std::string text = sdm::serializeConfig(cfg);
   bool ok = writeNvs(text);
   if (!ok) error = "internal memory write failed";
@@ -97,6 +123,7 @@ bool save(const sdm::Config& cfg, std::string& error) {
     ok = false;
     error = "SD card write failed";
   }
+  Serial.printf("config: saved rev %d (%s)\n", cfg.rev, ok ? "ok" : error.c_str());
   return ok;
 }
 
