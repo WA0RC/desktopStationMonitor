@@ -223,7 +223,8 @@ void pushModel() {
   m.haveData = haveData;
   const uint32_t sinceOk = haveData ? (now - lastOkMs) / 1000 : 0;
   m.stale = sdm::isStale(haveData, sinceOk, clockValid(), time(nullptr), feed.generatedAt, cfg.staleSeconds);
-  for (const auto& s : feed.stations) m.stations.push_back({s.call, s.label, s.detail, s.rawState, s.state});
+  for (const auto& s : feed.stations) 
+    m.stations.push_back({s.call, s.label, s.detail, s.rawState, s.state, s.reason, s.dashboard, s.info});
   m.lastOkClock = localClock(lastOkEpoch, true);
   m.lastOkAgeSec = sinceOk;
   m.nextInSec = (poller.msUntilNext(now) + 999) / 1000;
@@ -231,6 +232,7 @@ void pushModel() {
   m.refreshAllowed = poller.manualAllowed(now);
   m.failures = poller.failures();
   m.lastError = lastError;
+  m.nowEpoch = clockValid() ? static_cast<int64_t>(time(nullptr)) : -1;
   m.clock = clockValid() ? localClock(time(nullptr), false) : "";
   for (const auto& e : cfgErrors) m.configErrors.push_back(e.field + ": " + e.message);
   m.configSource = store::sourceText(cfgSource);

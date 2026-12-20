@@ -28,6 +28,27 @@ bool digits(const char* s, int n, int& out) {
   return true;
 }
 
+// At most `max` bytes, never cutting a UTF-8 character in half.
+std::string clip(const char* s, size_t max) {
+  std::string out = s;
+  if (out.size() <= max) return out;
+  while (max > 0 && (static_cast<unsigned char>(out[max]) & 0xC0) == 0x80) --max;
+  out.resize(max);
+  return out;
+}
+
+// Entries without a label, or without a usable value or time, are skipped.
+void readInfo(JsonVariantConst v, std::vector<StationInfo>& out) {
+  for (JsonVariantConst e : v.as<JsonArrayConst>()) {
+    if (out.size() >= kMaxInfo) return;
+    StationInfo i;
+    i.label = clip(e["label"] | "", kMaxInfoLabel);
+    i.value = clip(e["value"] | "", kMaxInfoValue);
+    i.at = parseIso8601(e["at"] | "");
+    if (!i.label.empty() && (!i.value.empty() || i.at >= 0)) out.push_back(std::move(i));
+  }
+}
+
 }  // namespace
 
 int64_t parseIso8601(const char* s) {
@@ -102,6 +123,11 @@ bool parseFeed(const char* json, size_t len, Feed& out, std::string& err) {
     st.rawState = o["state"] | "";
     st.detail = o["detail"] | "";
     st.state = parseState(st.rawState);
+    st.reason = clip(o["reason"] | "", kMaxInfoValue);
+    const std::string url = o["dashboard"] | "";
+    if (url.size() <= kMaxDashboard && (url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0))
+      st.dashboard = url;
+    readInfo(o["info"], st.info);
     f.stations.push_back(std::move(st));
   }
   if (f.stations.empty()) {

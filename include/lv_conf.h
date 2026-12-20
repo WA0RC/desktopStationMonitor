@@ -37,6 +37,8 @@
 #define LV_USE_SPINNER 1
 #define LV_USE_ARC 1
 #define LV_USE_BAR 1
+#define LV_USE_CANVAS 1  // needed by the QR code
+#define LV_USE_QRCODE 1
 
 // Not used: keep flash small.
 #define LV_USE_CHART 0
@@ -50,7 +52,6 @@
 #define LV_USE_LOTTIE 0
 #define LV_USE_IMGFONT 0
 #define LV_USE_ANIMIMG 0
-#define LV_USE_CANVAS 0
 #define LV_USE_TABLE 0
 #define LV_USE_ROLLER 0
 #define LV_USE_DROPDOWN 0

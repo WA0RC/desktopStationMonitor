@@ -76,6 +76,18 @@ struct State {
   lv_obj_t* next = nullptr;
   lv_obj_t* refreshBtn = nullptr;
 
+  // station detail: built when opened, freed when closed (heap is tight)
+  lv_obj_t* detail = nullptr;
+  std::string detailCall;
+  lv_obj_t* detailBadge = nullptr;
+  lv_obj_t* detailBadgeLabel = nullptr;
+  lv_obj_t* detailLabel = nullptr;
+  lv_obj_t* detailText = nullptr;
+  lv_obj_t* detailInfo = nullptr;
+  std::vector<lv_obj_t*> detailInfoLabels;  // label, value, label, value...
+  lv_obj_t* detailAge = nullptr;
+  std::string detailUrl;
+
   // settings
   lv_obj_t* settings = nullptr;
   lv_obj_t* settingsInfo = nullptr;
@@ -271,6 +283,17 @@ void onRefresh(lv_event_t*) {
 }
 void onRotate(lv_event_t*) {
   if (S.cb.rotate) S.cb.rotate();
+}
+void onStation(lv_event_t* e) {
+  const auto idx = static_cast<size_t>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(e)));
+  if (idx < S.model.stations.size()) showStation(S.model.stations[idx].call);
+}
+// Whatever loads another screen, the detail screen is freed.
+void onDetailClosed(lv_event_t*) {
+  if (!S.detail) return;
+  lv_obj_delete_async(S.detail);  // may run inside one of its own events
+  S.detail = nullptr;
+  S.detailInfoLabels.clear();
 }
 void onSettings(lv_event_t*) { showSettings(); }
 void onBackToMain(lv_event_t*) { showMain(); }
@@ -529,12 +552,14 @@ void buildMain() {
   lv_obj_add_event_cb(S.refreshBtn, onRefresh, LV_EVENT_CLICKED, nullptr);
 }
 
-StationRow makeRow(int rowH) {
+StationRow makeRow(int rowH, size_t index) {
   const Layout& L = S.L;
   StationRow r;
   r.row = plain(S.stationArea);
   lv_obj_set_size(r.row, lv_pct(100), rowH);
   lv_obj_set_style_bg_color(r.row, c(kRow), 0);
+  lv_obj_set_style_bg_color(r.row, c(0x2A3440), LV_STATE_PRESSED);
+  lv_obj_add_event_cb(r.row, onStation, LV_EVENT_CLICKED, reinterpret_cast<void*>(index));
   lv_obj_set_style_bg_opa(r.row, LV_OPA_COVER, 0);
   lv_obj_set_style_radius(r.row, 6, 0);
   lv_obj_set_style_pad_all(r.row, L.pad, 0);
@@ -543,6 +568,7 @@ StationRow makeRow(int rowH) {
   lv_obj_set_flex_align(r.row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
   r.badge = plain(r.row);
+  lv_obj_set_clickable(r.badge, false);  // the whole row is one button
   lv_obj_set_size(r.badge, L.badgeW, std::min(rowH - 2 * L.pad, L.portrait ? 44 : 36));
   lv_obj_set_style_radius(r.badge, 5, 0);
   lv_obj_set_style_bg_opa(r.badge, LV_OPA_COVER, 0);
@@ -550,6 +576,7 @@ StationRow makeRow(int rowH) {
   lv_obj_center(r.badgeLabel);
 
   lv_obj_t* col = plain(r.row);
+  lv_obj_set_clickable(col, false);
   lv_obj_set_height(col, lv_pct(100));
   lv_obj_set_flex_grow(col, 1);
   lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
@@ -567,6 +594,133 @@ StationRow makeRow(int rowH) {
   lv_obj_set_size(r.detail, lv_pct(100), lines * lineH);
   lv_label_set_long_mode(r.detail, LV_LABEL_LONG_DOT);
   return r;
+}
+
+void setBadge(lv_obj_t* badge, lv_obj_t* text, const Station& st) {
+  lv_obj_set_style_bg_color(badge, c(sdm::stateColor(st.state)), 0);
+  lv_obj_set_style_text_color(text, c(sdm::stateTextColor(st.state)), 0);
+  const bool raw = st.state == sdm::StationState::Unknown && !st.rawState.empty();
+  setText(text, raw ? st.rawState.c_str() : sdm::stateLabel(st.state));
+}
+
+lv_obj_t* wrapLabel(lv_obj_t* parent, const lv_font_t* f, uint32_t color) {
+  lv_obj_t* l = label(parent, f, color);
+  lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+  lv_obj_set_width(l, lv_pct(100));
+  return l;
+}
+
+void buildDetail(const Station& st) {
+  const Layout& L = S.L;
+  S.detail = screen();
+  S.detailCall = st.call;
+  S.detailUrl = st.dashboard;
+  lv_obj_add_event_cb(S.detail, onDetailClosed, LV_EVENT_SCREEN_UNLOADED, nullptr);
+  header(S.detail, st.call.c_str(), onBackToMain);
+
+  // Text next to the QR code, or above it in portrait. Scrolls if it's long.
+  lv_obj_t* body = lv_obj_create(S.detail);
+  lv_obj_remove_style_all(body);
+  lv_obj_set_size(body, L.w, L.h - L.top);
+  lv_obj_set_pos(body, 0, L.top);
+  lv_obj_set_scroll_dir(body, LV_DIR_VER);
+  lv_obj_set_style_pad_all(body, 2 * L.pad, 0);
+  lv_obj_set_style_pad_gap(body, 2 * L.pad, 0);
+  lv_obj_set_flex_flow(body, L.portrait ? LV_FLEX_FLOW_COLUMN : LV_FLEX_FLOW_ROW);
+
+  lv_obj_t* col = plain(body);
+  lv_obj_set_height(col, LV_SIZE_CONTENT);
+  if (L.portrait) lv_obj_set_width(col, lv_pct(100));
+  else lv_obj_set_flex_grow(col, 1);
+  lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(col, L.pad + 2, 0);
+
+  lv_obj_t* top = plain(col);
+  lv_obj_set_size(top, lv_pct(100), LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(top, L.pad + 4, 0);
+  S.detailBadge = plain(top);
+  lv_obj_set_size(S.detailBadge, L.badgeW, lv_font_get_line_height(L.f.small) + 10);
+  lv_obj_set_style_radius(S.detailBadge, 5, 0);
+  lv_obj_set_style_bg_opa(S.detailBadge, LV_OPA_COVER, 0);
+  S.detailBadgeLabel = label(S.detailBadge, L.f.small, 0xFFFFFF);
+  lv_obj_center(S.detailBadgeLabel);
+  S.detailLabel = label(top, L.f.body, kText);
+  lv_obj_set_flex_grow(S.detailLabel, 1);
+  lv_label_set_long_mode(S.detailLabel, LV_LABEL_LONG_WRAP);
+
+  S.detailText = wrapLabel(col, L.f.body, kText);
+  S.detailInfo = plain(col);
+  lv_obj_set_size(S.detailInfo, lv_pct(100), LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(S.detailInfo, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(S.detailInfo, 2, 0);
+  S.detailAge = wrapLabel(col, L.f.small, kMuted);
+
+  if (!st.dashboard.empty()) {
+    const int size = std::min(L.w, L.h) >= 400 ? 180 : std::min(L.w, L.h) >= 300 ? 140 : 112;
+    lv_obj_t* qc = plain(body);
+    lv_obj_set_size(qc, L.portrait ? lv_pct(100) : size, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(qc, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(qc, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(qc, L.pad, 0);
+    lv_obj_t* qr = lv_qrcode_create(qc);
+    lv_qrcode_set_size(qr, size);
+    lv_qrcode_set_quiet_zone(qr, true);
+    lv_qrcode_set_data(qr, st.dashboard.c_str());
+    std::string shown = st.dashboard.substr(st.dashboard.find("//") + 2);
+    if (!shown.empty() && shown.back() == '/') shown.pop_back();
+    lv_obj_t* u = wrapLabel(qc, L.f.small, kMuted);
+    lv_obj_set_style_text_align(u, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(u, shown.c_str());
+  }
+}
+
+std::string infoValue(const sdm::StationInfo& i, int64_t now) {
+  if (i.at < 0) return i.value;
+  if (now < 0) return "time unknown";
+  return sdm::formatAge(static_cast<uint32_t>(std::max<int64_t>(0, now - i.at))) + " ago";
+}
+
+void updateDetail(const Station& st, const Model& m) {
+  const Layout& L = S.L;
+  const bool trusted = m.haveData && !m.stale;
+  setText(S.detailLabel, st.label.c_str());
+  const std::string age = sdm::formatAge(m.lastOkAgeSec) + " ago";
+  if (!trusted) {
+    // Same rule as the main screen: old data never looks like a station state.
+    lv_obj_set_style_bg_color(S.detailBadge, c(sdm::stateColor(sdm::StationState::Unknown)), 0);
+    lv_obj_set_style_text_color(S.detailBadgeLabel, c(0xFFFFFF), 0);
+    setText(S.detailBadgeLabel, "NO DATA");
+    setText(S.detailText, ("Last good data " + age + (m.lastError.empty() ? "" : "\n" + m.lastError)).c_str());
+    setText(S.detailAge, "");
+    lv_obj_set_hidden(S.detailInfo, true);
+    return;
+  }
+  setBadge(S.detailBadge, S.detailBadgeLabel, st);
+  std::string text = st.detail;
+  if (!st.reason.empty()) text += (text.empty() ? "Reason: " : "\nReason: ") + st.reason;
+  setText(S.detailText, text.c_str());
+  setText(S.detailAge, ("Updated " + age).c_str());
+  lv_obj_set_hidden(S.detailInfo, st.info.empty());
+  if (S.detailInfoLabels.size() != 2 * st.info.size()) {
+    lv_obj_clean(S.detailInfo);
+    S.detailInfoLabels.clear();
+    for (size_t i = 0; i < st.info.size(); ++i) {
+      S.detailInfoLabels.push_back(wrapLabel(S.detailInfo, L.f.small, kMuted));
+      S.detailInfoLabels.push_back(wrapLabel(S.detailInfo, L.f.body, kText));
+    }
+  }
+  for (size_t i = 0; i < st.info.size(); ++i) {
+    setText(S.detailInfoLabels[2 * i], st.info[i].label.c_str());
+    setText(S.detailInfoLabels[2 * i + 1], infoValue(st.info[i], m.nowEpoch).c_str());
+  }
+}
+
+const Station* findStation(const Model& m, const std::string& call) {
+  for (const auto& s : m.stations)
+    if (s.call == call) return &s;
+  return nullptr;
 }
 
 void buildSettings() {
@@ -887,24 +1041,24 @@ void update(const Model& m) {
     const int n = std::max<int>(1, static_cast<int>(m.stations.size()));
     const int areaH = L.h - L.top - L.bottom - 2 * L.pad;
     const int rowH = (areaH - (n - 1) * L.pad) / n;
-    for (size_t i = 0; i < m.stations.size(); ++i) S.rows.push_back(makeRow(rowH));
+    for (size_t i = 0; i < m.stations.size(); ++i) S.rows.push_back(makeRow(rowH, i));
   }
   for (size_t i = 0; i < m.stations.size() && i < S.rows.size(); ++i) {
     const Station& st = m.stations[i];
     StationRow& r = S.rows[i];
-    lv_obj_set_style_bg_color(r.badge, c(sdm::stateColor(st.state)), 0);
-    lv_obj_set_style_text_color(r.badgeLabel, c(sdm::stateTextColor(st.state)), 0);
-    const char* badge = sdm::stateLabel(st.state);
-    std::string unknownText;
-    if (st.state == sdm::StationState::Unknown && !st.rawState.empty()) {
-      unknownText = st.rawState;
-      badge = unknownText.c_str();
-    }
-    setText(r.badgeLabel, badge);
+    setBadge(r.badge, r.badgeLabel, st);
     setText(r.call, st.call.c_str());
     std::string sub = st.label;
     if (!st.detail.empty()) sub += sub.empty() ? st.detail : " - " + st.detail;
     setText(r.detail, sub.c_str());
+  }
+
+  // Station detail, if open.
+  if (S.detail) {
+    const Station* st = findStation(m, S.detailCall);
+    if (!st) showMain();  // no longer in the feed
+    else if (st->dashboard != S.detailUrl) showStation(std::string(S.detailCall));  // new QR code
+    else updateDetail(*st, m);
   }
 
   // Overlay: shown when the data can't be trusted.
@@ -1009,6 +1163,15 @@ void update(const Model& m) {
 
 void showMain() { lv_screen_load(S.main); }
 void showSettings() { lv_screen_load(S.settings); }
+
+void showStation(const std::string& call) {
+  const Station* st = findStation(S.model, call);
+  if (!st) return;
+  if (S.detail) showMain();  // closes the open one first
+  buildDetail(*st);
+  updateDetail(*st, S.model);
+  lv_screen_load(S.detail);
+}
 
 void showWifiSetup() {
   lv_screen_load(S.wifi);

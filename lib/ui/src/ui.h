@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "feed.h"
 #include "sd_status.h"
 #include "station_state.h"
 #include "touch_cal.h"
@@ -16,6 +17,9 @@ namespace ui {
 struct Station {
   std::string call, label, detail, rawState;
   sdm::StationState state = sdm::StationState::Unknown;
+  // Detail screen only.
+  std::string reason, dashboard;
+  std::vector<sdm::StationInfo> info;
 };
 
 enum class WifiState { NotConfigured, Connecting, Connected, Disconnected };
@@ -37,6 +41,7 @@ struct Model {
   int failures = 0;
   std::string lastError;     // last failed attempt, empty after a success
   // Info
+  int64_t nowEpoch = -1;     // wall time, -1 when unknown
   std::string clock;         // "14:35", empty when unknown
   std::vector<std::string> configErrors;
   std::string configSource;  // "SD card", "internal memory", "defaults"
@@ -75,6 +80,7 @@ void update(const Model& m);  // cheap; call about once a second
 
 void showMain();
 void showSettings();
+void showStation(const std::string& call);  // detail screen; does nothing for an unknown call
 void showWifiSetup();   // starts a scan
 void showCalibration(); // touch calibration; app must feed raw points
 bool calibrating();

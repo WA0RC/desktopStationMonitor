@@ -1,6 +1,7 @@
 // UI behaviour tests: the real LVGL screens on an in-memory display, driven by
 // a simulated touch. Run with `pio test -e native_ui` (no hardware).
 #include <lvgl.h>
+#include <src/lvgl_private.h>  // screen count, for the leak test
 #include <unity.h>
 
 #include <cstring>
@@ -92,6 +93,9 @@ ui::Model okModel() {
   m.stations = {{"WA0RC-B", "D-STAR", "Last key-up 27 h ago", "on_air", sdm::StationState::OnAir},
                 {"KD0JWD", "DMR", "Slot 1 down", "degraded", sdm::StationState::Degraded},
                 {"KD0JWD-5", "APRS iGate", "No beacon", "off_air", sdm::StationState::OffAir}};
+  m.stations[0].dashboard = "https://dstar.wa0rc.org/";
+  m.stations[0].info = {{"Internet gateway", "Online", -1}, {"Last key-up", "", 1797737992 - 7200}};
+  m.nowEpoch = 1797737992;
   m.lastOkClock = "14:32:05";
   m.lastOkAgeSec = 40;
   m.nextInSec = 20;
@@ -268,6 +272,100 @@ void test_format_blocked_without_card() {
   TEST_ASSERT_FALSE(ui::sdModalOpen());
 }
 
+void test_station_detail_opens_in_every_layout() {
+  const int sizes[][3] = {{320, 240, 1}, {240, 320, 0}, {480, 320, 1}, {320, 480, 0}, {480, 480, 0}};
+  for (const auto& s : sizes) {
+    show(s[0], s[1], s[2]);
+    tap("WA0RC-B");
+    TEST_ASSERT_TRUE(ui::interacting());
+    for (const char* t : {"ON AIR", "Last key-up 27 h ago", "Internet gateway", "Online", "2 h ago",
+                          "Updated 40 s ago", "dstar.wa0rc.org"})
+      assertShown(t);
+    assertNotShown("KD0JWD");
+    tap(LV_SYMBOL_LEFT);
+    TEST_ASSERT_FALSE(ui::interacting());
+  }
+}
+
+void test_station_row_is_one_button() {
+  tap("DEGRADED");  // the badge
+  assertShown("Slot 1 down");
+  assertNotShown("WA0RC-B");
+  tap(LV_SYMBOL_LEFT);
+  tap("No beacon");  // the detail line
+  assertShown("KD0JWD-5");
+  assertNotShown("WA0RC-B");
+}
+
+void test_station_detail_follows_new_data() {
+  tap("WA0RC-B");
+  ui::Model m = okModel();
+  m.stations[0].state = sdm::StationState::Unknown;
+  m.stations[0].rawState = "unknown";
+  m.stations[0].detail = "Status unavailable";
+  m.stations[0].reason = "upstream";
+  m.stations[0].info.clear();
+  ui::update(m);
+  run(50);
+  assertShown("Reason: upstream");
+  assertNotShown("ON AIR");
+  assertNotShown("Internet gateway");
+}
+
+void test_station_detail_stale_shows_no_data() {
+  tap("WA0RC-B");
+  ui::Model m = okModel();
+  m.stale = true;
+  m.lastOkAgeSec = 720;
+  ui::update(m);
+  run(50);
+  assertShown("NO DATA");
+  assertShown("12 min ago");
+  for (const char* t : {"ON AIR", "Last key-up", "Online"}) assertNotShown(t);
+}
+
+void test_station_not_openable_while_stale() {
+  ui::Model m = okModel();
+  lv_obj_t* row = find("WA0RC-B");
+  m.stale = true;
+  ui::update(m);
+  run(50);
+  lv_area_t a;
+  lv_obj_get_coords(row, &a);
+  finger = {(a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2};
+  fingerDown = true;
+  run(80);
+  release();
+  TEST_ASSERT_FALSE(ui::interacting());
+}
+
+void test_station_leaving_feed_closes_detail() {
+  tap("WA0RC-B");
+  ui::Model m = okModel();
+  m.stations.erase(m.stations.begin());
+  ui::update(m);
+  run(50);
+  TEST_ASSERT_FALSE(ui::interacting());
+  assertShown("KD0JWD-5");
+}
+
+// Heap is tight on the ESP32: opening and closing must not leak.
+void test_station_detail_is_freed() {
+  auto screens = [] { return disp->screen_cnt; };
+  tap("WA0RC-B");
+  tap(LV_SYMBOL_LEFT);
+  const uint32_t before = screens();
+  for (int i = 0; i < 20; ++i) {
+    tap("WA0RC-B");
+    TEST_ASSERT_EQUAL(before + 1, screens());
+    tap(LV_SYMBOL_LEFT);
+    TEST_ASSERT_EQUAL(before, screens());
+  }
+  tap("WA0RC-B");
+  show(320, 240, 1);  // rotation while open
+  TEST_ASSERT_EQUAL(before, screens());
+}
+
 int main() {
   lv_init();
   lv_tick_set_cb([]() -> uint32_t { return nowMs; });
@@ -304,5 +402,12 @@ int main() {
   RUN_TEST(test_format_full_hold_erases_once);
   RUN_TEST(test_format_modal_times_out);
   RUN_TEST(test_format_blocked_without_card);
+  RUN_TEST(test_station_detail_opens_in_every_layout);
+  RUN_TEST(test_station_row_is_one_button);
+  RUN_TEST(test_station_detail_follows_new_data);
+  RUN_TEST(test_station_detail_stale_shows_no_data);
+  RUN_TEST(test_station_not_openable_while_stale);
+  RUN_TEST(test_station_leaving_feed_closes_detail);
+  RUN_TEST(test_station_detail_is_freed);
   return UNITY_END();
 }

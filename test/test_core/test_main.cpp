@@ -43,6 +43,53 @@ void test_feed_live_sample() {
   TEST_ASSERT_EQUAL_INT64(1797737992, f.generatedAt);  // 2026-12-20T03:39:52Z
 }
 
+void test_feed_station_details() {
+  const char* j =
+      "{\"stations\":{\"A\":{\"state\":\"on_air\",\"dashboard\":\"https://a.example/\",\"info\":["
+      "{\"label\":\"Gateway\",\"value\":\"Online\"},{\"label\":\"Last key-up\",\"at\":\"2026-12-20T03:39:52Z\"}]},"
+      "\"B\":{\"state\":\"unknown\",\"reason\":\"upstream\",\"dashboard\":\"javascript:alert(1)\"}}}";
+  Feed f;
+  std::string err;
+  TEST_ASSERT_TRUE(parseFeed(j, strlen(j), f, err));
+  TEST_ASSERT_EQUAL_STRING("https://a.example/", f.stations[0].dashboard.c_str());
+  TEST_ASSERT_EQUAL(2, f.stations[0].info.size());
+  TEST_ASSERT_EQUAL_STRING("Online", f.stations[0].info[0].value.c_str());
+  TEST_ASSERT_EQUAL_INT64(-1, f.stations[0].info[0].at);
+  TEST_ASSERT_EQUAL_INT64(1797737992, f.stations[0].info[1].at);
+  TEST_ASSERT_EQUAL_STRING("upstream", f.stations[1].reason.c_str());
+  TEST_ASSERT_EQUAL_STRING("", f.stations[1].dashboard.c_str());  // http(s) only
+  TEST_ASSERT_EQUAL(0, f.stations[1].info.size());
+}
+
+// Bad "info" must never cost us the station's state.
+void test_feed_malformed_info_is_skipped() {
+  Feed f;
+  std::string err;
+  for (const char* info : {"5", "\"x\"", "{\"label\":\"L\",\"value\":\"V\"}", "null", "[]",
+                           "[1,null,\"x\",[],{},{\"label\":\"no value\"},{\"value\":\"no label\"},"
+                           "{\"label\":\"L\",\"at\":\"yesterday\"},{\"label\":5,\"value\":6}]"}) {
+    const std::string j = std::string("{\"stations\":{\"A\":{\"state\":\"off_air\",\"info\":") + info + "}}}";
+    TEST_ASSERT_TRUE_MESSAGE(parseFeed(j.data(), j.size(), f, err), info);
+    TEST_ASSERT_EQUAL(static_cast<int>(StationState::OffAir), static_cast<int>(f.stations[0].state));
+    TEST_ASSERT_EQUAL_MESSAGE(0, f.stations[0].info.size(), info);
+  }
+}
+
+void test_feed_info_limits() {
+  std::string j = "{\"stations\":{\"A\":{\"state\":\"on_air\",\"info\":[";
+  // 63 bytes, then a 2-byte character across the 64-byte limit.
+  const std::string longValue = std::string(63, 'v') + "\xC3\xA9" + "tail";
+  for (int i = 0; i < 20; ++i)
+    j += std::string(i ? "," : "") + "{\"label\":\"" + std::string(100, 'l') + "\",\"value\":\"" + longValue + "\"}";
+  j += "]}}}";
+  Feed f;
+  std::string err;
+  TEST_ASSERT_TRUE(parseFeed(j.data(), j.size(), f, err));
+  TEST_ASSERT_EQUAL(kMaxInfo, f.stations[0].info.size());
+  TEST_ASSERT_EQUAL(kMaxInfoLabel, f.stations[0].info[0].label.size());
+  TEST_ASSERT_EQUAL(63, f.stations[0].info[0].value.size());
+}
+
 void test_feed_states_and_unknown() {
   const char* j =
       "{\"stations\":{\"A\":{\"state\":\"degraded\"},\"B\":{\"state\":\"off_air\"},"
@@ -547,6 +594,9 @@ void test_idle_timer() {
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_feed_live_sample);
+  RUN_TEST(test_feed_station_details);
+  RUN_TEST(test_feed_malformed_info_is_skipped);
+  RUN_TEST(test_feed_info_limits);
   RUN_TEST(test_feed_states_and_unknown);
   RUN_TEST(test_feed_rejects_bad_documents);
   RUN_TEST(test_iso8601);

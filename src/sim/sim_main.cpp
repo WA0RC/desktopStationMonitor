@@ -106,6 +106,45 @@ void scenes(const std::string& tag) {
   ui::update(stale);
   snap(tag + "-03-main-nodata");
 
+  ui::Model det = m;
+  det.nowEpoch = 1797737992;
+  det.stations[0].dashboard = "https://dstar.wa0rc.org/";
+  ui::update(det);
+  ui::showStation("WA0RC-B");
+  snap(tag + "-16-station-today");
+  det.stations[0].info = {{"Internet gateway", "Online", -1},
+                          {"Last key-up", "", det.nowEpoch - 97200},
+                          {"Controller last answered", "", det.nowEpoch - 45},
+                          {"Last seen on APRS-IS", "", det.nowEpoch - 600}};
+  ui::update(det);
+  snap(tag + "-17-station-info");
+  det.stations[0].state = sdm::StationState::OffAir;
+  det.stations[0].detail = "Repeater controller not responding since the power cut; crew on the way to the site";
+  ui::update(det);
+  snap(tag + "-18-station-long");
+  det.stations[0].state = sdm::StationState::Unknown;
+  det.stations[0].rawState = "unknown";
+  det.stations[0].detail = "Status unavailable";
+  det.stations[0].reason = "upstream";
+  det.stations[0].info.clear();
+  ui::update(det);
+  snap(tag + "-19-station-unknown");
+  det.stations[0].state = sdm::StationState::Degraded;
+  det.stations[0].detail = "Internet gateway offline, local RF only";
+  det.stations[0].reason.clear();
+  ui::update(det);
+  snap(tag + "-20-station-degraded");
+  det.stations[0].state = sdm::StationState::Maintenance;
+  det.stations[0].detail = "Scheduled maintenance";
+  ui::update(det);
+  snap(tag + "-21-station-maint");
+  det.stale = true;
+  det.lastOkAgeSec = 720;
+  det.lastError = "HTTPS error: TLS handshake failed";
+  ui::update(det);
+  snap(tag + "-22-station-nodata");
+  ui::showMain();
+
   ui::Model setup;
   setup.configSource = "defaults";
   setup.mac = "24:6F:28:AA:BB:CC";
