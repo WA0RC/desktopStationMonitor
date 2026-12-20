@@ -34,6 +34,10 @@ switches between all four orientations.
 |---|---|
 | ![SD card screen](docs/images/cyd-landscape-10-sd-info.png) | ![Erase confirmation, hold 3 s](docs/images/cyd-landscape-11-sd-modal.png) |
 
+Tap a station for its details and a QR code that opens its status page on a phone:
+
+![Station details](docs/images/cyd-landscape-16-station-today.png)
+
 ### Vertical (240×320)
 
 | Stations OK | Mixed states | Feed down | Wi-Fi setup | Settings |
@@ -75,6 +79,8 @@ in CI but haven't been run on a real board; see
   firmware updates go over USB or as `/wa0rc/firmware.bin` on the card.
 - **On-screen Wi-Fi setup:** scan, pick, type the password on the touch
   keyboard, test, save. Several networks in priority order.
+- **Station details:** tap a station to see its full status, the data's age and a
+  QR code for its public status page.
 - **Four orientations**, cycled with the ⟳ button; the layout adapts to
   portrait and landscape.
 - **Screen schedule:** backlight on 07:00–18:00 Mon–Fri (configurable,

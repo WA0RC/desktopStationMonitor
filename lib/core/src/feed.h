@@ -1,6 +1,9 @@
 // Parser for the WA0RC status feed:
 // {"generated_at":"2026-12-20T03:39:52.185Z",
-//  "stations":{"WA0RC-B":{"state":"on_air","detail":"...","dashboard":"https://..."}, ...}}
+//  "stations":{"WA0RC-B":{"state":"on_air","detail":"...","dashboard":"https://...",
+//    "info":[{"label":"Internet gateway","value":"Online"},
+//            {"label":"Last key-up","at":"2026-12-19T00:38:00Z"}]}, ...}}
+// "info" and "reason" are optional.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -10,13 +13,29 @@
 
 namespace sdm {
 
+// One extra line for the detail screen: text, or a time shown as an age.
+struct StationInfo {
+  std::string label;
+  std::string value;
+  int64_t at = -1;  // epoch seconds; -1 = use `value`
+};
+
 struct Station {
   std::string call;      // feed key, e.g. "WA0RC-B"
   std::string label;     // display mode label from config, e.g. "D-STAR" (may be empty)
   std::string rawState;  // feed text, shown when state is Unknown
   std::string detail;
+  std::string reason;     // why the status is unavailable (may be empty)
+  std::string dashboard;  // public status page, http(s) only (may be empty)
+  std::vector<StationInfo> info;
   StationState state = StationState::Unknown;
 };
+
+// Limits, so a feed mistake can't eat the heap.
+constexpr size_t kMaxInfo = 8;
+constexpr size_t kMaxInfoLabel = 32;
+constexpr size_t kMaxInfoValue = 64;
+constexpr size_t kMaxDashboard = 128;
 
 struct Feed {
   int64_t generatedAt = -1;  // epoch seconds, -1 if missing/unparseable

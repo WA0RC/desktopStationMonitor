@@ -44,6 +44,28 @@ fails unless every job succeeded.
 
 CI has no hardware: see [hardware testing](hardware-testing.md).
 
+## Station feed
+
+`https://wa0rc.org/api/status`, parsed in `lib/core/src/feed.cpp`. Per station:
+
+| Field | Use |
+|---|---|
+| `state`, `detail` | Badge and text on both screens. |
+| `dashboard` | Detail screen: QR code and address. `http(s)` only, up to 128 characters. |
+| `reason` | Detail screen: why the status is unavailable. Optional. |
+| `info` | Detail screen: extra rows. Optional; the feed doesn't send it yet (issue #9). |
+
+```json
+"info": [
+  { "label": "Internet gateway", "value": "Online" },
+  { "label": "Last key-up", "at": "2026-12-19T00:38:00Z" }
+]
+```
+
+`value` is shown as is; `at` is shown as an age that keeps counting. Up to 8
+rows are used, with labels cut at 32 bytes and values at 64. Bad rows are
+skipped and never affect the station's state.
+
 ## Adding a board
 
 See [boards.md](boards.md#adding-a-board). Profiles live in `src/board_profiles.h`.
@@ -52,4 +74,4 @@ needs its own board file and a config bridge (issue #1, C6).
 
 ## Root certificates
 
-`include/ca_bundle.h` is generated: `pip install certifi && python3 tools/gen_ca_bundle.py`.
+`include/ca_bundle.h` is generated: `pip install certifi cryptography && python3 tools/gen_ca_bundle.py`.

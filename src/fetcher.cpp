@@ -4,6 +4,7 @@
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
 #include <WiFiClient.h>
+#include <esp_heap_caps.h>
 #include <psa/crypto_values.h>
 
 #include "feed.h"
@@ -14,7 +15,17 @@ namespace {
 
 constexpr size_t kMaxBody = 16 * 1024;
 
-const char* gCa = nullptr;
+// Last allocation that failed anywhere, for the log: "out of memory" alone
+// doesn't tell fragmentation from exhaustion.
+volatile size_t failSize = 0, failFree = 0, failLargest = 0;
+void onAllocFailed(size_t size, uint32_t, const char*) {
+  failSize = size;
+  failFree = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+  failLargest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+}
+
+const uint8_t* gCa = nullptr;
+size_t gCaSize = 0;
 const char* gUa = "wa0rc-monitor";
 TaskHandle_t task = nullptr;
 SemaphoreHandle_t mtx = nullptr;
@@ -41,7 +52,7 @@ Result doRequest(const std::string& url, bool timeOnly) {
   if (timeOnly) {
     begun = http.begin(plain, url.c_str());
   } else {
-    tls.setCACert(gCa);
+    tls.setCACertBundle(gCa, gCaSize);  // checked from flash, not parsed into RAM
     tls.setHandshakeTimeout(12);
     begun = http.begin(tls, url.c_str());
   }
@@ -96,9 +107,13 @@ void taskMain(void*) {
     url = gUrl;
     timeOnly = gTimeOnly;
     xSemaphoreGive(mtx);
+    failSize = 0;
     Result r = doRequest(url, timeOnly);
     Serial.printf("fetch done: HTTP %d %s, stack left %u bytes, lowest free heap %u\n", r.status, r.error.c_str(),
-                  (unsigned)uxTaskGetStackHighWaterMark(nullptr), (unsigned)ESP.getMinFreeHeap());
+                  (unsigned)uxTaskGetStackHighWaterMark(nullptr), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
+    if (failSize)
+      Serial.printf("fetch: allocation of %u bytes failed (free %u, largest block %u)\n", (unsigned)failSize,
+                    (unsigned)failFree, (unsigned)failLargest);
     xSemaphoreTake(mtx, portMAX_DELAY);
     gResult = std::move(r);
     gDone = true;
@@ -125,13 +140,15 @@ bool start(const std::string& url, bool timeOnly) {
 
 }  // namespace
 
-void begin(const char* caPem, const char* userAgent) {
-  gCa = caPem;
+void begin(const uint8_t* caBundle, size_t caBundleSize, const char* userAgent) {
+  gCa = caBundle;
+  gCaSize = caBundleSize;
   gUa = userAgent;
   mtx = xSemaphoreCreateMutex();
+  heap_caps_register_failed_alloc_callback(onAllocFailed);
   // Core 0 with the Wi-Fi stack; LVGL runs in loop() on core 1.
-  // TLS handshakes need a deep stack; 12 KB was marginal.
-  xTaskCreatePinnedToCore(taskMain, "fetch", 20480, nullptr, 1, &task, 0);
+  // Measured use is 5 KB (see "stack left" in the log); RAM is needed for TLS.
+  xTaskCreatePinnedToCore(taskMain, "fetch", 12288, nullptr, 1, &task, 0);
 }
 
 bool busy() {
