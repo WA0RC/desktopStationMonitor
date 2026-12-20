@@ -487,6 +487,46 @@ void test_wifi_upsert_forget() {
   TEST_ASSERT_EQUAL(1, c.wifi.size());
 }
 
+// Regression: settings made on screen were lost at the next boot after a failed
+// SD write, because the older SD file always won.
+void test_config_newer_internal_copy_wins() {
+  Config internal, sd;
+  internal.rev = 7;
+  sd.rev = 3;
+  TEST_ASSERT_TRUE(preferInternal(true, internal, sd));
+  TEST_ASSERT_FALSE(preferInternal(false, internal, sd));
+  sd.rev = 7;  // file edited on a PC
+  TEST_ASSERT_FALSE(preferInternal(true, internal, sd));
+  sd.rev = 8;
+  TEST_ASSERT_FALSE(preferInternal(true, internal, sd));
+}
+
+void test_config_wrong_types_keep_defaults() {
+  const char* j =
+      "{\"wifi\":{},\"feed_url\":5,\"poll_seconds\":\"60\",\"schedule\":{\"on\":\"7am\",\"days\":[\"mon\",\"xyz\"]},"
+      "\"touch\":{\"a\":1},\"stations\":\"all\"}";
+  Config c;
+  std::vector<ConfigError> errs;
+  TEST_ASSERT_TRUE(parseConfig(j, strlen(j), c, errs));
+  TEST_ASSERT_EQUAL(7, errs.size());
+  TEST_ASSERT_EQUAL_STRING(Config{}.feedUrl.c_str(), c.feedUrl.c_str());
+  TEST_ASSERT_EQUAL(60, c.pollSeconds);
+  TEST_ASSERT_EQUAL(420, c.schedule.onMinute);
+  TEST_ASSERT_EQUAL(0x3E, c.schedule.days);
+  TEST_ASSERT_FALSE(c.touch.valid);
+  TEST_ASSERT_EQUAL(3, c.stations.size());
+}
+
+void test_every_state_has_its_own_label_and_color() {
+  const char* names[] = {"on_air", "degraded", "off_air", "maintenance", "something new"};
+  for (int i = 0; i < 5; ++i)
+    for (int k = i + 1; k < 5; ++k) {
+      const StationState a = parseState(names[i]), b = parseState(names[k]);
+      TEST_ASSERT_TRUE(strcmp(stateLabel(a), stateLabel(b)) != 0);
+      TEST_ASSERT_TRUE(stateColor(a) != stateColor(b));
+    }
+}
+
 void test_idle_timer() {
   constexpr uint32_t k = IdleTimer::kIdleMs;
   TEST_ASSERT_EQUAL(900000, k);
@@ -533,6 +573,9 @@ int main() {
   RUN_TEST(test_confirm_gate_single_tap_never_confirms);
   RUN_TEST(test_confirm_gate_idle_timeout);
   RUN_TEST(test_sd_status_helpers);
+  RUN_TEST(test_config_newer_internal_copy_wins);
+  RUN_TEST(test_config_wrong_types_keep_defaults);
+  RUN_TEST(test_every_state_has_its_own_label_and_color);
   RUN_TEST(test_idle_timer);
   RUN_TEST(test_config_defaults_roundtrip);
   RUN_TEST(test_config_full_and_errors);

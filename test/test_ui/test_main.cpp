@@ -1,0 +1,308 @@
+// UI behaviour tests: the real LVGL screens on an in-memory display, driven by
+// a simulated touch. Run with `pio test -e native_ui` (no hardware).
+#include <lvgl.h>
+#include <unity.h>
+
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "ui.h"
+
+namespace {
+
+uint32_t nowMs = 0;
+lv_display_t* disp = nullptr;
+lv_point_t finger{0, 0};
+bool fingerDown = false;
+
+int refreshes, rotates, scans, formats, sdReads;
+std::vector<std::string> connects, forgets;  // "ssid|password", "ssid"
+
+void flush(lv_display_t* d, const lv_area_t*, uint8_t*) { lv_display_flush_ready(d); }
+
+void readTouch(lv_indev_t*, lv_indev_data_t* data) {
+  data->point = finger;
+  data->state = fingerDown ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+void run(uint32_t ms) {
+  for (uint32_t t = 0; t < ms; t += 10) {
+    nowMs += 10;
+    lv_timer_handler();
+  }
+}
+
+// True when an opaque object drawn later hides all of `o` (e.g. the NO DATA panel).
+bool covered(lv_obj_t* o) {
+  lv_area_t a, b;
+  lv_obj_get_coords(o, &a);
+  for (lv_obj_t* p = o; lv_obj_get_parent(p); p = lv_obj_get_parent(p)) {
+    lv_obj_t* parent = lv_obj_get_parent(p);
+    for (uint32_t i = lv_obj_get_index(p) + 1; i < lv_obj_get_child_count(parent); ++i) {
+      lv_obj_t* s = lv_obj_get_child(parent, static_cast<int32_t>(i));
+      if (lv_obj_has_flag(s, LV_OBJ_FLAG_HIDDEN) || lv_obj_get_style_bg_opa(s, LV_PART_MAIN) != LV_OPA_COVER) continue;
+      lv_obj_get_coords(s, &b);
+      if (b.x1 <= a.x1 && b.y1 <= a.y1 && b.x2 >= a.x2 && b.y2 >= a.y2) return true;
+    }
+  }
+  return false;
+}
+
+// First visible label containing `text` on the current screen.
+lv_obj_t* findIn(lv_obj_t* o, const char* text) {
+  if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return nullptr;
+  if (lv_obj_check_type(o, &lv_label_class) && std::strstr(lv_label_get_text(o), text) && !covered(o)) return o;
+  for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i)
+    if (lv_obj_t* f = findIn(lv_obj_get_child(o, static_cast<int32_t>(i)), text)) return f;
+  return nullptr;
+}
+lv_obj_t* find(const char* text) { return findIn(lv_screen_active(), text); }
+
+void assertShown(const char* text) { TEST_ASSERT_NOT_NULL_MESSAGE(find(text), text); }
+void assertNotShown(const char* text) { TEST_ASSERT_NULL_MESSAGE(find(text), text); }
+
+void press(const char* text) {
+  lv_obj_t* o = find(text);
+  TEST_ASSERT_NOT_NULL_MESSAGE(o, text);
+  lv_obj_scroll_to_view_recursive(o, LV_ANIM_OFF);
+  lv_obj_update_layout(lv_screen_active());
+  lv_area_t a;
+  lv_obj_get_coords(o, &a);
+  finger = {(a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2};
+  fingerDown = true;
+}
+void release() {
+  fingerDown = false;
+  run(100);
+}
+void tap(const char* text) {
+  press(text);
+  run(80);
+  release();
+}
+
+ui::Model okModel() {
+  ui::Model m;
+  m.wifi = ui::WifiState::Connected;
+  m.ssid = "Guest";
+  m.rssi = -60;
+  m.haveData = true;
+  m.stale = false;
+  m.stations = {{"WA0RC-B", "D-STAR", "Last key-up 27 h ago", "on_air", sdm::StationState::OnAir},
+                {"KD0JWD", "DMR", "Slot 1 down", "degraded", sdm::StationState::Degraded},
+                {"KD0JWD-5", "APRS iGate", "No beacon", "off_air", sdm::StationState::OffAir}};
+  m.lastOkClock = "14:32:05";
+  m.lastOkAgeSec = 40;
+  m.nextInSec = 20;
+  m.sd.state = sdm::SdStatus::State::Mounted;
+  m.sd.cardType = "SDHC/SDXC";
+  m.sd.fs = "FAT32";
+  m.sd.cardBytes = 15931539456ull;
+  return m;
+}
+
+void show(int w, int h, int rotation) {
+  lv_display_set_resolution(disp, w, h);
+  ui::rebuild(w, h, rotation);
+  ui::update(okModel());
+  run(50);
+}
+
+void openFormatModal() {
+  ui::showSdCard();
+  run(50);
+  tap("Format SD card");
+  TEST_ASSERT_TRUE(ui::sdModalOpen());
+}
+
+}  // namespace
+
+void setUp() {
+  refreshes = rotates = scans = formats = sdReads = 0;
+  connects.clear();
+  forgets.clear();
+  fingerDown = false;
+  show(320, 240, 1);
+}
+void tearDown() {}
+
+void test_main_shows_every_station() {
+  for (const char* t : {"WA0RC-B", "KD0JWD-5", "ON AIR", "DEGRADED", "OFF AIR", "Slot 1 down", "D-STAR"}) assertShown(t);
+  assertNotShown("NO DATA");
+  TEST_ASSERT_FALSE(ui::interacting());
+}
+
+// A dead feed must never look like a dead (or healthy) station: R3 in issue #1.
+void test_stale_data_hides_station_states() {
+  ui::Model m = okModel();
+  m.stale = true;
+  ui::update(m);
+  run(50);
+  assertShown("NO DATA");
+  assertNotShown("ON AIR");
+  assertNotShown("OFF AIR");
+  ui::update(okModel());
+  run(50);
+  assertShown("ON AIR");
+  assertNotShown("NO DATA");
+}
+
+void test_failed_fetch_shows_error() {
+  ui::Model m = okModel();
+  m.failures = 1;
+  m.lastError = "TLS: out of memory";
+  ui::update(m);
+  run(50);
+  assertShown("Retry");
+  assertShown("out of memory");
+}
+
+void test_refresh_works_in_every_layout() {
+  const int sizes[][3] = {{320, 240, 1}, {240, 320, 0}, {480, 320, 1}, {320, 480, 0}, {480, 480, 0}};
+  int n = 0;
+  for (const auto& s : sizes) {
+    show(s[0], s[1], s[2]);
+    tap(LV_SYMBOL_REFRESH);
+    TEST_ASSERT_EQUAL(++n, refreshes);
+  }
+}
+
+void test_refresh_disabled_while_fetching() {
+  ui::Model m = okModel();
+  m.fetching = true;
+  ui::update(m);
+  run(50);
+  tap(LV_SYMBOL_REFRESH);
+  TEST_ASSERT_EQUAL(0, refreshes);
+}
+
+void test_settings_navigation() {
+  tap(LV_SYMBOL_SETTINGS);
+  TEST_ASSERT_TRUE(ui::interacting());
+  assertShown("Settings");
+  tap(LV_SYMBOL_LEFT);
+  TEST_ASSERT_FALSE(ui::interacting());
+  tap(LV_SYMBOL_LOOP);
+  TEST_ASSERT_EQUAL(1, rotates);
+}
+
+void test_wifi_open_network_connects_directly() {
+  ui::showWifiSetup();
+  TEST_ASSERT_EQUAL(1, scans);
+  ui::showScanResults({{"Cafe", -50, true}, {"Home", -60, false}}, {});
+  run(50);
+  tap("Cafe");
+  TEST_ASSERT_EQUAL(1, connects.size());
+  TEST_ASSERT_EQUAL_STRING("Cafe|", connects[0].c_str());
+  ui::showConnectResult(true, "Connected to Cafe. Saved.");
+  run(50);
+  tap("OK");
+  TEST_ASSERT_FALSE(ui::interacting());
+}
+
+void test_wifi_protected_network_asks_for_password() {
+  ui::showWifiSetup();
+  ui::showScanResults({{"Home", -60, false}}, {});
+  run(50);
+  tap("Home");
+  assertShown("Password: Home");
+  TEST_ASSERT_EQUAL(0, connects.size());
+}
+
+void test_calibration_reports_result() {
+  ui::showCalibration();
+  TEST_ASSERT_TRUE(ui::calibrating());
+  ui::calibrationTouch(720, 554);
+  ui::calibrationTouch(725, 550);  // same spot again: must not count as tap 2
+  assertShown("matched tap 1");
+  TEST_ASSERT_TRUE(ui::calibrating());
+}
+
+void test_format_tap_never_erases() {
+  openFormatModal();
+  for (int i = 0; i < 5; ++i) tap("Hold to erase");
+  run(3500);
+  TEST_ASSERT_EQUAL(0, formats);
+  TEST_ASSERT_TRUE(ui::sdModalOpen());
+  tap("Cancel");
+  TEST_ASSERT_FALSE(ui::sdModalOpen());
+  TEST_ASSERT_EQUAL(0, formats);
+}
+
+void test_format_interrupted_hold_never_erases() {
+  openFormatModal();
+  press("Hold to erase");
+  run(2500);
+  release();
+  press("Hold to erase");
+  run(2500);
+  release();
+  TEST_ASSERT_EQUAL(0, formats);
+}
+
+void test_format_full_hold_erases_once() {
+  openFormatModal();
+  press("Hold to erase");
+  run(3500);
+  release();
+  TEST_ASSERT_EQUAL(1, formats);
+  TEST_ASSERT_FALSE(ui::sdModalOpen());
+}
+
+void test_format_modal_times_out() {
+  openFormatModal();
+  run(31000);
+  TEST_ASSERT_FALSE(ui::sdModalOpen());
+  TEST_ASSERT_EQUAL(0, formats);
+}
+
+void test_format_blocked_without_card() {
+  ui::Model m = okModel();
+  m.sd = sdm::SdStatus{};
+  ui::update(m);
+  ui::showSdCard();
+  run(50);
+  assertShown("No SD card detected");
+  tap("Format SD card");
+  TEST_ASSERT_FALSE(ui::sdModalOpen());
+}
+
+int main() {
+  lv_init();
+  lv_tick_set_cb([]() -> uint32_t { return nowMs; });
+  disp = lv_display_create(320, 240);
+  static std::vector<uint8_t> buf(480 * 40 * 2);
+  lv_display_set_buffers(disp, buf.data(), nullptr, buf.size(), LV_DISPLAY_RENDER_MODE_PARTIAL);
+  lv_display_set_flush_cb(disp, flush);
+  lv_indev_t* touch = lv_indev_create();
+  lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
+  lv_indev_set_read_cb(touch, readTouch);
+
+  ui::Callbacks cb;
+  cb.refreshNow = [] { ++refreshes; };
+  cb.rotate = [] { ++rotates; };
+  cb.wifiScan = [] { ++scans; };
+  cb.wifiConnect = [](const std::string& s, const std::string& p) { connects.push_back(s + "|" + p); };
+  cb.wifiForget = [](const std::string& s) { forgets.push_back(s); };
+  cb.sdRefresh = [] { ++sdReads; };
+  cb.sdFormat = [] { ++formats; };
+  ui::init(320, 240, 240, 320, 1, cb);
+
+  UNITY_BEGIN();
+  RUN_TEST(test_main_shows_every_station);
+  RUN_TEST(test_stale_data_hides_station_states);
+  RUN_TEST(test_failed_fetch_shows_error);
+  RUN_TEST(test_refresh_works_in_every_layout);
+  RUN_TEST(test_refresh_disabled_while_fetching);
+  RUN_TEST(test_settings_navigation);
+  RUN_TEST(test_wifi_open_network_connects_directly);
+  RUN_TEST(test_wifi_protected_network_asks_for_password);
+  RUN_TEST(test_calibration_reports_result);
+  RUN_TEST(test_format_tap_never_erases);
+  RUN_TEST(test_format_interrupted_hold_never_erases);
+  RUN_TEST(test_format_full_hold_erases_once);
+  RUN_TEST(test_format_modal_times_out);
+  RUN_TEST(test_format_blocked_without_card);
+  return UNITY_END();
+}

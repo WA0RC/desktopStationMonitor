@@ -63,8 +63,9 @@ catalog, with pins, panels and touch controllers, is in [docs/boards.md](docs/bo
 | 3.5" | ESP32-3248S035R / C | 320×480 | resistive / capacitive | `cyd35r` / `cyd35c` |
 | 4.0" | ESP32-4848S040C (ESP32-S3) | 480×480 | capacitive | `cyd40c` |
 
-The 2.8" single-USB-C board (`cyd`) is the first hardware target. The others
-build in CI but haven't been run on hardware yet.
+Only the 2.8" two-USB board (`cyd2usb`) is tested on hardware. The others build
+in CI but haven't been run on a real board; see
+[hardware testing](docs/hardware-testing.md).
 
 ## Features
 
@@ -86,7 +87,7 @@ build in CI but haven't been run on hardware yet.
 
 - [Flashing and updating](docs/flashing.md)
 - [Configuration](docs/configuration.md) · [`config.example.json`](config.example.json)
-- [Development](docs/development.md)
+- [Development](docs/development.md) · [Hardware testing](docs/hardware-testing.md)
 
 ## License
 

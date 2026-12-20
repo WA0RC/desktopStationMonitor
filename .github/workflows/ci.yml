@@ -32,6 +32,21 @@ jobs:
       - run: pip install "platformio==${PLATFORMIO_VERSION}"
       - run: pio test -e native
 
+  test-ui:
+    name: UI tests (native)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-native-ui-${{ hashFiles('platformio.ini') }}
+      - run: pip install "platformio==${PLATFORMIO_VERSION}"
+      - run: pio test -e native_ui
+
   screenshots:
     name: UI screenshots (simulator)
     runs-on: ubuntu-24.04
@@ -57,6 +72,7 @@ jobs:
 
   firmware:
     name: Firmware (${{ matrix.env }})
+    needs: [test, test-ui]  # nothing is built from code that fails its tests
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -89,10 +105,50 @@ jobs:
           name: firmware-${{ matrix.env }}
           path: out/*
 
+  # One download with every board's firmware, attached to the workflow run.
+  bundle:
+    name: Firmware bundle
+    needs: [firmware]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          merge-multiple: true
+          path: out
+      - run: cp docs/hardware-testing.md out/HARDWARE-TESTING.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: all-boards
+          path: out/*
+          if-no-files-found: error
+      - run: |
+          {
+            echo "## Firmware for all boards"
+            echo "Download **all-boards** (or one **firmware-\<board\>**) under Artifacts."
+            echo
+            echo "Only **cyd2usb** is tested on hardware. The other boards are build-only."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The one check branch protection requires. A skipped job counts as passed on
+  # GitHub, so this fails unless every job really succeeded.
+  ci-passed:
+    name: CI passed
+    if: always()
+    needs: [test, test-ui, screenshots, firmware, bundle]
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
+
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, firmware]
+    needs: [ci-passed]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -104,4 +160,6 @@ jobs:
           path: out
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${GITHUB_REF_NAME}" out/* --repo "${GITHUB_REPOSITORY}" --generate-notes
+        run: >-
+          gh release create "${GITHUB_REF_NAME}" out/* --repo "${GITHUB_REPOSITORY}" --generate-notes
+          --notes "Only **cyd2usb** is tested on hardware. The other boards are build-only: they compile, but nobody has confirmed that they work."
