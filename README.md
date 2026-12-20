@@ -77,8 +77,9 @@ build in CI but haven't been run on hardware yet.
 - **Four orientations**, cycled with the ⟳ button; the layout adapts to
   portrait and landscape.
 - **Screen schedule:** backlight on 07:00–18:00 Mon–Fri (configurable,
-  DST-aware), off otherwise; no touch needed. The layout shifts a few pixels
-  every hour against image retention.
+  DST-aware), no touch needed. At other times it turns off after 15 minutes
+  without a touch, and a touch turns it back on. The layout shifts a few
+  pixels every hour against image retention.
 - Certificate-checked HTTPS, with a fallback clock source when NTP is blocked.
 
 ## Docs

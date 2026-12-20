@@ -37,8 +37,7 @@ See [`config.example.json`](../config.example.json).
 | `timezone` | `CST6CDT,M3.2.0,M11.1.0` | POSIX TZ string (US Central with DST). |
 | `schedule.enabled` | `true` | `false` = backlight always on. |
 | `schedule.days` | Mon–Fri | `["mon","tue",...]` |
-| `schedule.on` / `off` | `07:00` / `18:00` | Local time. `off` earlier than `on` = window runs past midnight. Outside the window the screen is dark; it stays lit for 2 minutes after you leave a setup screen. |
-| `tap_to_wake` | `false` | Tap the dark screen to light it for 2 minutes. |
+| `schedule.on` / `off` | `07:00` / `18:00` | Local time. `off` earlier than `on` = window runs past midnight. Inside the window the screen is always lit. Outside it, the screen turns off after 15 minutes without a touch; touching it turns it back on. |
 | `display.rotation` | `1` | 0–3. The ⟳ button on screen cycles it. |
 | `display.brightness` | `200` | 1–255 while the screen is on. |
 | `display.invert` | `false` | Flip panel colour inversion (some CYD batches show a negative image). |

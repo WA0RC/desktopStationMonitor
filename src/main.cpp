@@ -17,6 +17,7 @@
 #include "feed.h"
 #include "fetcher.h"
 #include "fw_update.h"
+#include "idle_timer.h"
 #include "poller.h"
 #include "schedule.h"
 #include "sd_status.h"
@@ -33,7 +34,6 @@ constexpr const char* kUserAgent = "wa0rc-desk-monitor/" FW_VERSION;
 constexpr const char* kTimeProbeUrl = "http://wa0rc.org/";
 constexpr int64_t kClockValidAfter = 1735689600;  // 2025-01-01
 constexpr uint32_t kNtpGraceMs = 15000;
-constexpr uint32_t kWakeMs = 120000;
 constexpr uint32_t kShiftEveryMs = 3600000;
 constexpr uint32_t kAutoSetupAfterMs = 120000;
 constexpr uint32_t kSetupIdleMs = 180000;  // setup screens fall back to the main screen
@@ -61,8 +61,7 @@ bool connectedThisBoot = false;
 bool autoSetupShown = false;
 
 bool backlightOn = true;
-uint32_t wakeUntil = 0;
-bool wasInteracting = false;
+sdm::IdleTimer idle;
 uint32_t lastShiftMs = 0;
 int shiftIdx = 0;
 uint32_t lastUiMs = 0;
@@ -130,13 +129,11 @@ bool scheduleSaysOn() {
 }
 
 void applyBacklight() {
-  // Leaving a setup screen outside the schedule: stay lit for a while, so the
-  // result is visible and the screen doesn't seem to die.
-  const bool busy = ui::interacting();
-  if (wasInteracting && !busy) wakeUntil = millis() + kWakeMs;
-  wasInteracting = busy;
-  const bool woken = static_cast<int32_t>(wakeUntil - millis()) > 0;
-  const bool on = busy || woken || scheduleSaysOn();
+  // Outside the schedule the screen only goes dark once it has been idle for a
+  // while. Setup screens count as activity; so does booting.
+  const uint32_t now = millis();
+  if (ui::interacting()) idle.touch(now);
+  const bool on = idle.active(now) || scheduleSaysOn();
   if (on != backlightOn) Serial.printf("backlight %s\n", on ? "on" : "off");
   if (!on && backlightOn) ui::cancelSdModal();  // never leave the erase dialog open in the dark
   backlightOn = on;
@@ -148,6 +145,7 @@ void touchCb(lv_indev_t*, lv_indev_data_t* data) {
   const bool down = board::touchRaw(rx, ry);
   data->state = LV_INDEV_STATE_RELEASED;
   data->point = lastPoint;
+  if (down) idle.touch(millis());
 
   if (ui::calibrating()) {
     const uint32_t now = millis();
@@ -163,13 +161,11 @@ void touchCb(lv_indev_t*, lv_indev_data_t* data) {
   }
   calTaps.reset();
   if (!backlightOn) {
-    // Screen off: never pass the touch through (it could press a hidden button).
+    // Screen off: the touch only lights it; never pass it through (it could
+    // press a hidden button).
     if (down) {
       swallowTouch = true;
-      if (cfg.tapToWake) {
-        wakeUntil = millis() + kWakeMs;
-        applyBacklight();
-      }
+      applyBacklight();
     }
     return;
   }

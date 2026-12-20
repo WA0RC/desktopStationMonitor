@@ -29,7 +29,6 @@ struct Config {
   int staleSeconds = 600; // NO DATA after this long without fresh data
   std::string timezone = "CST6CDT,M3.2.0,M11.1.0";  // POSIX TZ
   Schedule schedule;
-  bool tapToWake = false;
   DisplayCfg display;
   TouchCal touch;
   std::vector<StationName> stations{
