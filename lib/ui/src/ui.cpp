@@ -123,7 +123,7 @@ Layout makeLayout(int w, int h) {
     L.top = 30;
     L.bottom = L.portrait ? 52 : 44;
     L.pad = 4;
-    L.badgeW = L.portrait ? 72 : 84;
+    L.badgeW = L.portrait ? 80 : 84;
   }
   return L;
 }
@@ -209,6 +209,7 @@ lv_obj_t* listAddButton(lv_obj_t* list, const char* icon, const char* text) {
   label(b, L.f.body, kMuted, icon);
   lv_obj_t* t = label(b, L.f.body, kText, text);
   lv_obj_set_flex_grow(t, 1);
+  lv_obj_set_height(t, lv_font_get_line_height(L.f.body));
   lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
   return b;
 }
@@ -495,10 +496,14 @@ void buildSettings() {
   lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW_WRAP);
   lv_obj_set_style_pad_column(btns, L.pad + 2, 0);
   lv_obj_set_style_pad_row(btns, L.pad + 2, 0);
-  // Buttons grow to fill each wrapped row, so the right edges line up.
-  lv_obj_set_flex_grow(textButton(btns, LV_SYMBOL_WIFI " Wi-Fi setup", L.f.body, onWifiSetup), 1);
-  lv_obj_set_flex_grow(textButton(btns, LV_SYMBOL_LOOP " Rotate", L.f.body, onRotate), 1);
-  lv_obj_set_flex_grow(textButton(btns, LV_SYMBOL_EDIT " Calibrate touch", L.f.body, onCalibrate), 1);
+  // CYD sizes: one full-width button per row (text clips otherwise). Wide: buttons grow to fill each row.
+  lv_obj_t* bs[3] = {textButton(btns, LV_SYMBOL_WIFI " Wi-Fi setup", L.f.body, onWifiSetup),
+                     textButton(btns, LV_SYMBOL_LOOP " Rotate", L.f.body, onRotate),
+                     textButton(btns, LV_SYMBOL_EDIT " Calibrate touch", L.f.body, onCalibrate)};
+  for (lv_obj_t* b : bs) {
+    if (L.w <= 320) lv_obj_set_width(b, lv_pct(100));
+    else lv_obj_set_flex_grow(b, 1);
+  }
 
   S.settingsInfo = label(body, L.f.small, kText, "");
   lv_obj_set_width(S.settingsInfo, contentW);

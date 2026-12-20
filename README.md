@@ -15,6 +15,30 @@ When the data can't be trusted (fetches failing, or the feed itself has
 stopped updating for 10 minutes) the station rows are replaced by a grey
 **NO DATA** panel, so a dead feed never looks like a dead station.
 
+## Screens
+
+Rendered by the host simulator (`env:sim`) with sample data; the ⟳ button
+switches between all four orientations.
+
+### Horizontal (320×240)
+
+| Stations OK | Mixed states | Feed down |
+|---|---|---|
+| ![Main screen, all on air](docs/images/cyd-landscape-01-main-ok.png) | ![Degraded, off air, maintenance](docs/images/cyd-landscape-02-main-mixed.png) | ![NO DATA panel](docs/images/cyd-landscape-03-main-nodata.png) |
+
+| Wi-Fi setup | Password entry |
+|---|---|
+| ![Wi-Fi network list](docs/images/cyd-landscape-06-wifi-list.png) | ![On-screen keyboard](docs/images/cyd-landscape-07-wifi-password.png) |
+
+### Vertical (240×320)
+
+| Stations OK | Mixed states | Feed down | Wi-Fi setup | Settings |
+|---|---|---|---|---|
+| ![Main screen, all on air](docs/images/cyd-portrait-01-main-ok.png) | ![Degraded, off air, maintenance](docs/images/cyd-portrait-02-main-mixed.png) | ![NO DATA panel](docs/images/cyd-portrait-03-main-nodata.png) | ![Wi-Fi network list](docs/images/cyd-portrait-06-wifi-list.png) | ![Settings](docs/images/cyd-portrait-05-settings.png) |
+
+Regenerate with `pio run -e sim && .pio/build/sim/program shots && python3 tools/ppm2png.py shots`
+(see [Development](docs/development.md)).
+
 ## Hardware
 
 | Board | Status |
