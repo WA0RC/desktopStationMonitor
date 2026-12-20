@@ -64,6 +64,18 @@ const char* failReason(wl_status_t st) {
   }
 }
 
+void logPhase() {
+  static Phase last = Phase::Idle;
+  if (phase == last) return;
+  if (phase == Phase::Connected)
+    Serial.printf("wifi: connected, %d dBm\n", (int)WiFi.RSSI());
+  else if (last == Phase::Connected)
+    Serial.printf("wifi: connection lost (status %d)\n", (int)WiFi.status());
+  else if (phase == Phase::Waiting)
+    Serial.println("wifi: no saved network works, waiting");
+  last = phase;
+}
+
 }  // namespace
 
 void begin(const sdm::Config* c) {
@@ -158,6 +170,7 @@ void loop() {
       }
       break;
   }
+  logPhase();
 }
 
 ui::WifiState state() {
