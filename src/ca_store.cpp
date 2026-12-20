@@ -1,11 +1,11 @@
 #include "ca_store.h"
 
 #include <Arduino.h>
+#include <esp_crt_bundle.h>
 #include <mbedtls/x509_crt.h>
 
-#include <map>
-
 #include "ca_bundle.h"
+#include "cert_bundle.h"
 
 namespace castore {
 
@@ -14,27 +14,16 @@ namespace {
 // Only used when the SD card adds a CA; the built-in bundle stays in flash.
 std::string merged;
 
-uint16_t be16(const uint8_t* p) { return static_cast<uint16_t>(p[0] << 8 | p[1]); }
-void put16(std::string& s, size_t v) {
-  s += static_cast<char>(v >> 8);
-  s += static_cast<char>(v & 0xFF);
-}
-
 }  // namespace
 
 void begin(const std::string& extraPem) {
   merged.clear();
+  // ESP-IDF falls back to its full Mozilla list without a word, so say it.
+  if (esp_crt_bundle_set(kCaBundle, sizeof kCaBundle) != ESP_OK) Serial.println("CA bundle: built-in list is INVALID");
   if (extraPem.empty()) return;
 
-  // Name -> public key. A std::map sorts by name, as the format requires.
-  std::map<std::string, std::string> roots;
-  const uint8_t* p = kCaBundle + 2;
-  for (int i = be16(kCaBundle); i > 0; --i) {
-    const size_t nameLen = be16(p), keyLen = be16(p + 2);
-    const char* name = reinterpret_cast<const char*>(p + 4);
-    roots[std::string(name, nameLen)] = std::string(name + nameLen, keyLen);
-    p += 4 + nameLen + keyLen;
-  }
+  sdm::CertRoots roots;
+  sdm::parseCertBundle(kCaBundle, sizeof kCaBundle, roots);
 
   mbedtls_x509_crt crt;
   mbedtls_x509_crt_init(&crt);
@@ -53,12 +42,10 @@ void begin(const std::string& extraPem) {
   Serial.printf("ca.pem: %d certificates added (result %d)\n", added, bad);
   if (!added) return;
 
-  put16(merged, roots.size());
-  for (const auto& r : roots) {
-    put16(merged, r.first.size());
-    put16(merged, r.second.size());
-    merged += r.first;
-    merged += r.second;
+  merged = sdm::buildCertBundle(roots);
+  if (esp_crt_bundle_set(data(), size()) != ESP_OK) {
+    Serial.println("ca.pem: unusable, ignored");
+    merged.clear();
   }
 }
 
