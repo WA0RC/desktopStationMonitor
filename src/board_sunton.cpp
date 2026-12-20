@@ -3,6 +3,8 @@
 #include <Arduino.h>
 #include <SD.h>
 #include <SPI.h>
+#include <ff.h>
+#include <sd_diskio.h>
 
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
@@ -232,11 +234,39 @@ uint16_t median3(uint16_t a, uint16_t b, uint16_t c) {
 }
 #endif
 
+constexpr uint32_t kSdHz = 4000000;
+bool sdSpiStarted = false;
+
 bool sdMount() {
-  sdSpi.begin(SDM_SD_SCK, SDM_SD_MISO, SDM_SD_MOSI, SDM_SD_CS);
-  sdOk = SD.begin(SDM_SD_CS, sdSpi, 4000000);
+  if (!sdSpiStarted) {
+    sdSpi.begin(SDM_SD_SCK, SDM_SD_MISO, SDM_SD_MOSI, SDM_SD_CS);
+    sdSpiStarted = true;
+  }
+  sdOk = SD.begin(SDM_SD_CS, sdSpi, kSdHz);
   return sdOk;
 }
+
+const char* cardTypeName(sdcard_type_t t) {
+  switch (t) {
+    case CARD_SDHC: return "SDHC/SDXC";
+    case CARD_SD: return "SD";
+    case CARD_MMC: return "MMC";
+    default: return "unknown";
+  }
+}
+
+constexpr int kMaxEntries = 999;
+
+void countEntries(File dir, int depth, int& n) {
+  for (File f = dir.openNextFile(); f && n < kMaxEntries; f = dir.openNextFile()) {
+    ++n;
+    if (f.isDirectory() && depth < 6) countEntries(f, depth + 1, n);
+    f.close();
+  }
+}
+
+// FatFs drives to try when asking which filesystem the SD library mounted.
+const char* const kDrives[] = {"0:", "1:", "2:", "3:"};
 
 }  // namespace
 
@@ -255,6 +285,109 @@ bool sdBegin() {
 #endif
 }
 bool sdMounted() { return sdOk; }
+
+void sdInfo(sdm::SdStatus& out) {
+  out = sdm::SdStatus{};
+  if (!sdOk) sdMount();  // card may have been inserted since boot
+  if (sdOk) {
+    out.state = sdm::SdStatus::State::Mounted;
+    out.cardType = cardTypeName(SD.cardType());
+    out.cardBytes = SD.cardSize();
+    out.totalBytes = SD.totalBytes();
+    out.usedBytes = SD.usedBytes();
+    for (const char* d : kDrives) {
+      FATFS* fs = nullptr;
+      DWORD freeClusters = 0;
+      if (f_getfree(d, &freeClusters, &fs) == FR_OK && fs) {
+        out.fs = fs->fs_type == FS_FAT32 ? "FAT32" : fs->fs_type == FS_FAT16 ? "FAT16" : fs->fs_type == FS_FAT12 ? "FAT12" : "FAT";
+        break;
+      }
+    }
+    File root = SD.open("/");
+    if (root) {
+      countEntries(root, 0, out.entries);
+      root.close();
+    }
+    out.entriesCapped = out.entries >= kMaxEntries;
+    out.hasConfig = SD.exists("/wa0rc/config.json");
+    out.firmwarePending = SD.exists("/wa0rc/firmware.bin");
+    return;
+  }
+  // Not mountable: is there a card at all?
+  if (!sdSpiStarted) {
+    sdSpi.begin(SDM_SD_SCK, SDM_SD_MISO, SDM_SD_MOSI, SDM_SD_CS);
+    sdSpiStarted = true;
+  }
+  const uint8_t pdrv = sdcard_init(SDM_SD_CS, &sdSpi, kSdHz);
+  if (pdrv == 0xFF) return;
+  const sdcard_type_t t = sdcard_type(pdrv);
+  if (t != CARD_NONE) {
+    out.state = sdm::SdStatus::State::Unreadable;
+    out.cardType = cardTypeName(t);
+    out.cardBytes = static_cast<uint64_t>(sdcard_num_sectors(pdrv)) * sdcard_sector_size(pdrv);
+  }
+  sdcard_uninit(pdrv);
+}
+
+bool sdFormat(std::string& error) {
+  if (sdOk) {
+    SD.end();
+    sdOk = false;
+  }
+  if (!sdSpiStarted) {
+    sdSpi.begin(SDM_SD_SCK, SDM_SD_MISO, SDM_SD_MOSI, SDM_SD_CS);
+    sdSpiStarted = true;
+  }
+  const uint8_t pdrv = sdcard_init(SDM_SD_CS, &sdSpi, kSdHz);
+  if (pdrv == 0xFF) {
+    error = "card not responding";
+    return false;
+  }
+  if (sdcard_type(pdrv) == CARD_NONE) {
+    sdcard_uninit(pdrv);
+    error = "no card";
+    return false;
+  }
+  const uint64_t bytes = static_cast<uint64_t>(sdcard_num_sectors(pdrv)) * sdcard_sector_size(pdrv);
+  const bool fat16 = std::string(sdm::formatTypeFor(bytes)) == "FAT16";
+  // A larger work buffer means fewer, bigger writes while clearing the FATs.
+  size_t workLen = 32 * 1024;
+  BYTE* work = static_cast<BYTE*>(malloc(workLen));
+  if (!work) {
+    workLen = FF_MAX_SS;
+    work = static_cast<BYTE*>(malloc(workLen));
+  }
+  if (!work) {
+    sdcard_uninit(pdrv);
+    error = "out of memory";
+    return false;
+  }
+  char drv[3] = {static_cast<char>('0' + pdrv), ':', 0};
+  // No FM_SFD: FatFs writes an MBR with one partition, as PCs expect.
+  const MKFS_PARM opt = {static_cast<BYTE>(fat16 ? FM_FAT : FM_FAT32), 0, 0, 0, 0};
+  const uint32_t t0 = millis();
+  const FRESULT res = f_mkfs(drv, &opt, work, workLen);
+  free(work);
+  sdcard_uninit(pdrv);
+  Serial.printf("sd format: f_mkfs(%s, %s) = %d in %u ms\n", drv, fat16 ? "FAT16" : "FAT32", static_cast<int>(res),
+                static_cast<unsigned>(millis() - t0));
+  if (res != FR_OK) {
+    static const char* const names[] = {"OK", "disk error", "internal error", "card not ready", "no file",
+                                        "no path", "invalid name", "denied", "exists", "invalid object",
+                                        "write protected", "invalid drive", "not enabled", "no filesystem",
+                                        "format aborted (card too small or too large?)", "timeout", "locked",
+                                        "not enough memory", "too many open files", "invalid parameter"};
+    error = res < sizeof(names) / sizeof(names[0]) ? names[res] : "FatFs error";
+    error += " (FR " + std::to_string(static_cast<int>(res)) + ")";
+    sdMount();
+    return false;
+  }
+  if (!sdMount()) {
+    error = "formatted, but the card didn't mount again";
+    return false;
+  }
+  return true;
+}
 
 void displayBegin(const sdm::DisplayCfg& cfg) {
 #if defined(SDM_LED_R)

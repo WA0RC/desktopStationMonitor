@@ -36,6 +36,7 @@
 #define LV_USE_TEXTAREA 1
 #define LV_USE_SPINNER 1
 #define LV_USE_ARC 1
+#define LV_USE_BAR 1
 
 // Not used: keep flash small.
 #define LV_USE_CHART 0

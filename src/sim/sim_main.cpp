@@ -135,6 +135,36 @@ void scenes(const std::string& tag) {
 
   ui::showCalibration();
   snap(tag + "-09-calibration");
+
+  ui::Model sdm_ = m;
+  sdm_.sd.state = sdm::SdStatus::State::Mounted;
+  sdm_.sd.cardType = "SDHC/SDXC";
+  sdm_.sd.fs = "FAT32";
+  sdm_.sd.cardBytes = 15931539456ull;
+  sdm_.sd.totalBytes = 15923150848ull;
+  sdm_.sd.usedBytes = 98304;
+  sdm_.sd.entries = 3;
+  sdm_.sd.hasConfig = true;
+  ui::update(sdm_);
+  ui::showSdCard();
+  snap(tag + "-10-sd-info");
+  ui::debugSdModal(0);
+  snap(tag + "-11-sd-modal");
+  ui::debugSdModal(0.55f);
+  snap(tag + "-12-sd-modal-holding");
+  ui::cancelSdModal();
+  ui::Model exfat = m;
+  exfat.sd.state = sdm::SdStatus::State::Unreadable;
+  exfat.sd.cardType = "SDHC/SDXC";
+  exfat.sd.cardBytes = 63864569856ull;
+  ui::update(exfat);
+  ui::showSdCard();
+  snap(tag + "-13-sd-exfat");
+  ui::showSdBusy();
+  snap(tag + "-14-sd-formatting");
+  ui::update(sdm_);
+  ui::showSdResult(true, "Card formatted (FAT32, 14.8 GB free). Settings restored.");
+  snap(tag + "-15-sd-done");
   ui::showMain();
 }
 

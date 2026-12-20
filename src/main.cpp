@@ -19,6 +19,7 @@
 #include "fw_update.h"
 #include "poller.h"
 #include "schedule.h"
+#include "sd_status.h"
 #include "status.h"
 #include "tap_filter.h"
 #include "touch_cal.h"
@@ -65,6 +66,12 @@ uint32_t lastShiftMs = 0;
 int shiftIdx = 0;
 uint32_t lastUiMs = 0;
 
+sdm::SdStatus sdStatus;
+bool formatting = false;
+volatile bool formatDone = false;
+bool formatOk = false;
+std::string formatErr;
+
 bool pendingRotate = false;
 bool pendingWifiSetup = false;
 bool testPending = false;
@@ -103,6 +110,7 @@ void flushCb(lv_display_t* d, const lv_area_t* a, uint8_t* px) {
 }
 
 void saveConfig() {
+  if (formatting) return;  // the card is being erased; saved again afterwards
   std::string err;
   ++cfg.rev;
   if (!store::save(cfg, err)) {
@@ -124,6 +132,7 @@ void applyBacklight() {
   const bool woken = static_cast<int32_t>(wakeUntil - millis()) > 0;
   const bool on = ui::interacting() || woken || scheduleSaysOn();
   if (on != backlightOn) Serial.printf("backlight %s\n", on ? "on" : "off");
+  if (!on && backlightOn) ui::cancelSdModal();  // never leave the erase dialog open in the dark
   backlightOn = on;
   board::setBacklight(on ? static_cast<uint8_t>(cfg.display.brightness) : 0);
 }
@@ -220,6 +229,8 @@ void pushModel() {
   for (const auto& e : cfgErrors) m.configErrors.push_back(e.field + ": " + e.message);
   m.configSource = store::sourceText(cfgSource);
   m.scheduleText = scheduleText();
+  m.sd = sdStatus;
+  m.sdBusy = formatting;
   m.version = std::string(FW_VERSION) + " (" FW_BUILD ") " + board::name() + "\nLast reset: " + resetReason;
   ui::update(m);
 
@@ -297,6 +308,65 @@ void networkTick() {
   }
 }
 
+void refreshSd() {
+  const uint32_t t0 = millis();
+  board::sdInfo(sdStatus);
+  Serial.printf("sd: state %d, %s, %llu bytes, fs %s, %d entries (%u ms)\n", static_cast<int>(sdStatus.state),
+                sdStatus.cardType.c_str(), static_cast<unsigned long long>(sdStatus.cardBytes), sdStatus.fs.c_str(),
+                sdStatus.entries, static_cast<unsigned>(millis() - t0));
+}
+
+void formatTask(void*) {
+  std::string err;
+  formatOk = board::sdFormat(err);
+  formatErr = err;
+  formatDone = true;
+  vTaskDelete(nullptr);
+}
+
+void startFormat() {
+  refreshSd();
+  const std::string blocked = sdm::formatBlockedReason(sdStatus);
+  if (!blocked.empty()) {
+    ui::showSdResult(false, blocked);
+    return;
+  }
+  Serial.printf("sd: format confirmed (%llu bytes, %s)\n", static_cast<unsigned long long>(sdStatus.cardBytes),
+                sdm::formatTypeFor(sdStatus.cardBytes));
+  saveConfig();  // make sure the internal copy is current before erasing
+  formatting = true;
+  formatDone = false;
+  ui::showSdBusy();
+  pushModel();
+  xTaskCreatePinnedToCore(formatTask, "sdformat", 8192, nullptr, 1, nullptr, 0);
+}
+
+void finishFormat() {
+  formatDone = false;
+  formatting = false;
+  std::string msg;
+  bool ok = formatOk;
+  if (ok) {
+    saveConfig();  // writes the settings to the fresh card
+    std::string verr;
+    ok = store::verifySd(cfg, verr);
+    refreshSd();
+    if (ok) {
+      cfgSource = store::Source::SdCard;
+      msg = "Card formatted (" + (sdStatus.fs.empty() ? std::string("FAT") : sdStatus.fs) + ", " +
+            sdm::formatBytes(sdStatus.totalBytes - sdStatus.usedBytes) + " free). Settings restored.";
+    } else {
+      msg = "Card formatted, but saving settings to it failed: " + verr + ". Settings are kept in internal memory.";
+    }
+  } else {
+    refreshSd();
+    msg = "Format failed: " + formatErr + ". Settings are kept in internal memory.";
+  }
+  Serial.printf("sd: %s\n", msg.c_str());
+  ui::showSdResult(ok, msg);
+  pushModel();
+}
+
 void doRotate() {
   cfg.display.rotation = (cfg.display.rotation + 1) & 3;
   board::setRotation(cfg.display.rotation);
@@ -336,7 +406,9 @@ void uiTick() {
     }
   }
   // Nobody touched a setup screen for a while: back to the station view.
-  if (ui::interacting() && !ui::calibrating() && !testPending && lv_display_get_inactive_time(disp) > kSetupIdleMs)
+  if (formatDone) finishFormat();
+  if (ui::interacting() && !ui::calibrating() && !testPending && !formatting &&
+      lv_display_get_inactive_time(disp) > kSetupIdleMs)
     ui::showMain();
   // No saved network has worked since boot: offer the setup screen once.
   if (!autoSetupShown && !connectedThisBoot && !cfg.wifi.empty() && millis() > kAutoSetupAfterMs &&
@@ -365,6 +437,11 @@ ui::Callbacks callbacks() {
       wifimgr::configChanged();
     }
   };
+  cb.sdRefresh = [] {
+    if (!formatting) refreshSd();
+    pushModel();
+  };
+  cb.sdFormat = [] { startFormat(); };
   cb.calibrated = [](const sdm::TouchCal& c) {
     cfg.touch = c;
     saveConfig();
