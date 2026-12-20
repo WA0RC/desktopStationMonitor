@@ -1,5 +1,5 @@
 // Board layer: everything pin- or panel-specific lives behind this interface.
-// One implementation per board (board_cyd.cpp, ...), chosen by a BOARD_* flag.
+// Implemented in board_sunton.cpp from a profile in board_profiles.h (BOARD_* flag).
 #pragma once
 #include <cstdint>
 
@@ -28,6 +28,10 @@ void pushPixels(int x, int y, int w, int h, const uint16_t* px);
 
 // 0 = backlight off.
 void setBacklight(uint8_t level);
+
+// False for capacitive touch: it reports panel pixels, so an identity
+// calibration is used (the calibration screen stays available).
+bool touchNeedsCalibration();
 
 // Raw touch-controller reading; false when not touched.
 bool touchRaw(int& rawX, int& rawY);

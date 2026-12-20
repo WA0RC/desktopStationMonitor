@@ -1,5 +1,6 @@
 // Host-side renderer: draws the real UI with fake data and writes one PPM per
-// scene, so layouts can be checked (and shown in PRs) without hardware.
+// scene at every CYD resolution (240x320, 320x480, 480x480, both orientations),
+// so layouts can be checked (and shown in PRs) without hardware.
 //   pio run -e sim && .pio/build/sim/program <out dir>
 //   python3 tools/ppm2png.py <out dir>
 #include <lvgl.h>
@@ -159,9 +160,21 @@ int main(int argc, char** argv) {
   scenes("cyd-portrait");
 
   curW = 480;
+  curH = 320;
+  lv_display_set_resolution(disp, curW, curH);
+  ui::rebuild(curW, curH, 1);
+  scenes("cyd35-landscape");
+
+  curW = 320;
   curH = 480;
   lv_display_set_resolution(disp, curW, curH);
   ui::rebuild(curW, curH, 0);
-  scenes("sensecap");
+  scenes("cyd35-portrait");
+
+  curW = 480;
+  curH = 480;
+  lv_display_set_resolution(disp, curW, curH);
+  ui::rebuild(curW, curH, 0);
+  scenes("cyd40");
   return 0;
 }

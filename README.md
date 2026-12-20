@@ -36,15 +36,31 @@ switches between all four orientations.
 |---|---|---|---|---|
 | ![Main screen, all on air](docs/images/cyd-portrait-01-main-ok.png) | ![Degraded, off air, maintenance](docs/images/cyd-portrait-02-main-mixed.png) | ![NO DATA panel](docs/images/cyd-portrait-03-main-nodata.png) | ![Wi-Fi network list](docs/images/cyd-portrait-06-wifi-list.png) | ![Settings](docs/images/cyd-portrait-05-settings.png) |
 
+### Larger boards
+
+| 3.5" horizontal (480×320) | 3.5" vertical (320×480) | 4.0" (480×480) | 4.0" mixed states |
+|---|---|---|---|
+| ![3.5 inch horizontal](docs/images/cyd35-landscape-01-main-ok.png) | ![3.5 inch vertical](docs/images/cyd35-portrait-01-main-ok.png) | ![4.0 inch](docs/images/cyd40-01-main-ok.png) | ![4.0 inch mixed](docs/images/cyd40-02-main-mixed.png) |
+
 Regenerate with `pio run -e sim && .pio/build/sim/program shots && python3 tools/ppm2png.py shots`
 (see [Development](docs/development.md)).
 
 ## Hardware
 
-| Board | Status |
-|---|---|
-| ESP32-2432S028R "Cheap Yellow Display" (2.8" 320×240, ILI9341, resistive touch, microSD) | first target (`cyd`, `cyd2usb`) |
-| Seeed SenseCAP Indicator D1 (4" 480×480) | planned; the UI already lays out at 480×480 |
+Builds for every size of the Sunton "Cheap Yellow Display" family. The full
+catalog, with pins, panels and touch controllers, is in [docs/boards.md](docs/boards.md).
+
+| Size | Model | Resolution | Touch | Build env |
+|---|---|---|---|---|
+| 2.4" | ESP32-2432S024R / C | 240×320 | resistive / capacitive | `cyd24r` / `cyd24c` |
+| 2.8" | ESP32-2432S028R (1 USB port) | 240×320 | resistive | `cyd` |
+| 2.8" | ESP32-2432S028R v3 (2 USB ports) | 240×320 | resistive | `cyd2usb` |
+| 3.2" | ESP32-2432S032R / C | 240×320 | resistive / capacitive | `cyd32r` / `cyd32c` |
+| 3.5" | ESP32-3248S035R / C | 320×480 | resistive / capacitive | `cyd35r` / `cyd35c` |
+| 4.0" | ESP32-4848S040C (ESP32-S3) | 480×480 | capacitive | `cyd40c` |
+
+The 2.8" single-USB-C board (`cyd`) is the first hardware target. The others
+build in CI but haven't been run on hardware yet.
 
 ## Features
 
