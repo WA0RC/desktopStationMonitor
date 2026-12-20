@@ -1,0 +1,9 @@
+.pio/
+.vscode/
+*.pyc
+__pycache__/
+shots/
+out/
+# Real device configs hold Wi-Fi passwords.
+config.json
+/wa0rc/
