@@ -9,6 +9,8 @@
 #include "confirm_gate.h"
 #include "config.h"
 #include "sd_status.h"
+#include "ca_bundle.h"
+#include "cert_bundle.h"
 #include "feed.h"
 #include "idle_timer.h"
 #include "poller.h"
@@ -88,6 +90,33 @@ void test_feed_info_limits() {
   TEST_ASSERT_EQUAL(kMaxInfo, f.stations[0].info.size());
   TEST_ASSERT_EQUAL(kMaxInfoLabel, f.stations[0].info[0].label.size());
   TEST_ASSERT_EQUAL(63, f.stations[0].info[0].value.size());
+}
+
+// A malformed list makes ESP-IDF trust every public CA instead, silently.
+void test_builtin_ca_bundle_is_valid() {
+  CertRoots roots;
+  TEST_ASSERT_TRUE(parseCertBundle(kCaBundle, sizeof kCaBundle, roots));
+  TEST_ASSERT_EQUAL(11, roots.size());
+  for (const char* name : {"GTS Root R4", "ISRG Root X1", "SSL.com TLS ECC Root CA 2022", "USERTrust ECC"}) {
+    bool found = false;
+    for (const auto& r : roots) found |= r.first.find(name) != std::string::npos;
+    TEST_ASSERT_TRUE_MESSAGE(found, name);
+  }
+  // Same bytes back: sorted, no gaps, and our writer agrees with the generator.
+  const std::string again = buildCertBundle(roots);
+  TEST_ASSERT_EQUAL(sizeof kCaBundle, again.size());
+  TEST_ASSERT_EQUAL_MEMORY(kCaBundle, again.data(), again.size());
+}
+
+void test_ca_bundle_layout_and_damage() {
+  const std::string b = buildCertBundle({{"b", "KEY2"}, {"a", "K1"}});
+  const uint8_t want[] = {8, 0, 0, 0, 15, 0, 0, 0, 1, 0, 2, 0, 'a', 'K', '1', 1, 0, 4, 0, 'b', 'K', 'E', 'Y', '2'};
+  TEST_ASSERT_EQUAL(sizeof want, b.size());
+  TEST_ASSERT_EQUAL_MEMORY(want, b.data(), sizeof want);
+  CertRoots out;
+  for (size_t n = 0; n < sizeof want; ++n) TEST_ASSERT_FALSE(parseCertBundle(want, n, out));
+  const uint8_t oldFormat[] = {0, 1, 0, 1, 0, 2, 'a', 'K', '1'};  // ESP-IDF before 5.4
+  TEST_ASSERT_FALSE(parseCertBundle(oldFormat, sizeof oldFormat, out));
 }
 
 void test_feed_states_and_unknown() {
@@ -594,6 +623,8 @@ void test_idle_timer() {
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_feed_live_sample);
+  RUN_TEST(test_builtin_ca_bundle_is_valid);
+  RUN_TEST(test_ca_bundle_layout_and_damage);
   RUN_TEST(test_feed_station_details);
   RUN_TEST(test_feed_malformed_info_is_skipped);
   RUN_TEST(test_feed_info_limits);
