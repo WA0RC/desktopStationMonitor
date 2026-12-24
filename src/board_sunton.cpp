@@ -5,6 +5,11 @@
 #include <SPI.h>
 #include <ff.h>
 #include <sd_diskio.h>
+#if !defined(CONFIG_IDF_TARGET_ESP32S3)
+#include <driver/gpio.h>
+#include <esp_rom_gpio.h>
+#include <soc/spi_periph.h>
+#endif
 
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
@@ -241,6 +246,29 @@ uint16_t median3(uint16_t a, uint16_t b, uint16_t c) {
 constexpr uint32_t kSdHz = 4000000;
 bool sdSpiStarted = false;
 
+#if SDM_TOUCH == SDM_TOUCH_XPT2046_SHARED
+// LovyanGFX 1.3.1 runs its SPI bus setup again for a touch controller on the
+// display's bus, and that setup calls SPI.begin() with the display pins. On
+// Arduino core 4, SPI is the other peripheral (SPI3), so the pins move to it.
+// After its own setup the panel routes them back to SPI2, but after the touch
+// setup nothing does, and the screen stays black. Route them back here.
+void reclaimDisplayPins() {
+  SPI.end();  // let go of the pins on the Arduino side too
+  const auto& sig = spi_periph_signal[SPI2_HOST];
+  for (int pin : {SDM_LCD_SCLK, SDM_LCD_MOSI}) {
+    esp_rom_gpio_pad_select_gpio(pin);
+    gpio_set_direction(static_cast<gpio_num_t>(pin), GPIO_MODE_INPUT_OUTPUT);
+  }
+  esp_rom_gpio_connect_out_signal(SDM_LCD_SCLK, sig.spiclk_out, false, false);
+  esp_rom_gpio_connect_in_signal(SDM_LCD_SCLK, sig.spiclk_in, false);
+  esp_rom_gpio_connect_out_signal(SDM_LCD_MOSI, sig.spid_out, false, false);
+  esp_rom_gpio_connect_in_signal(SDM_LCD_MOSI, sig.spid_in, false);
+  esp_rom_gpio_pad_select_gpio(SDM_LCD_MISO);
+  gpio_set_direction(static_cast<gpio_num_t>(SDM_LCD_MISO), GPIO_MODE_INPUT);
+  esp_rom_gpio_connect_in_signal(SDM_LCD_MISO, sig.spiq_in, false);
+}
+#endif
+
 bool sdMount() {
   if (!sdSpiStarted) {
     sdSpi.begin(SDM_SD_SCK, SDM_SD_MISO, SDM_SD_MOSI, SDM_SD_CS);
@@ -424,6 +452,9 @@ void displayBegin(const sdm::DisplayCfg& cfg) {
 #endif
   lcd.configure(cfg);
   lcd.init();
+#if SDM_TOUCH == SDM_TOUCH_XPT2046_SHARED
+  reclaimDisplayPins();
+#endif
 #if SDM_PANEL != SDM_PANEL_ST7701_RGB
   // LovyanGFX 1.3.1 on Arduino core 4 takes SPI2 for Arduino's default bus and
   // calls SPI.begin() with the display pins. That object is really SPI3, the SD
