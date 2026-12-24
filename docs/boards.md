@@ -17,7 +17,7 @@ others). The model number tells you what you have:
 | 2.4" | ESP32-2432S024C | ESP32-WROOM-32, 4 MB | ILI9341 TN (SPI) | 240×320 | Capacitive CST820, I2C SDA 33 / SCL 32, RST 25, INT 21, addr 0x15 | micro-USB | GPIO 27 | `cyd24c` | builds, untested |
 | 2.8" | ESP32-2432S028R v1 / v2 | ESP32-WROOM-32, 4 MB | ILI9341 TN (SPI) | 240×320 | Resistive XPT2046 on its own pins (CLK 25, MOSI 32, MISO 39, CS 33, IRQ 36) | v1 micro-USB, v2 one USB-C | GPIO 21 | `cyd` | builds, **first hardware target** |
 | 2.8" | ESP32-2432S028R v3 ("2-USB") | ESP32-WROOM-32, 4 MB | ST7789 (SPI) | 240×320 | Resistive XPT2046 on its own pins | micro-USB + USB-C | GPIO 21 | `cyd2usb` | builds, untested |
-| 3.2" | ESP32-2432S032R | ESP32-WROOM-32, 4 MB | ST7789 IPS (SPI) | 240×320 | Resistive XPT2046, shares display bus | micro-USB | GPIO 27 | `cyd32r` | builds, untested |
+| 3.2" | ESP32-2432S032R | ESP32-WROOM-32, 4 MB | ST7789 IPS (SPI) | 240×320 | Resistive XPT2046, shares display bus | micro-USB | GPIO 27 | `cyd32r` | **tested on hardware** (display, touch, Wi-Fi) |
 | 3.2" | ESP32-2432S032C | ESP32-WROOM-32, 4 MB | ST7789 IPS (SPI) | 240×320 | Capacitive GT911, I2C SDA 33 / SCL 32, RST 25, INT 21, addr 0x5D | micro-USB | GPIO 27 | `cyd32c` | builds, untested |
 | 3.5" | ESP32-3248S035R | ESP32-WROOM-32, 4 MB | ST7796 (SPI) | 320×480 | Resistive XPT2046, shares display bus | micro-USB | GPIO 27 | `cyd35r` | builds, untested |
 | 3.5" | ESP32-3248S035C | ESP32-WROOM-32, 4 MB | ST7796 (SPI) | 320×480 | Capacitive GT911, I2C SDA 33 / SCL 32 | micro-USB | GPIO 27 | `cyd35c` | builds, untested |
