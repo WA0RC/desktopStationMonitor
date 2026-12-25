@@ -12,6 +12,7 @@
 #include "ca_bundle.h"
 #include "cert_bundle.h"
 #include "feed.h"
+#include "history.h"
 #include "idle_timer.h"
 #include "poller.h"
 #include "schedule.h"
@@ -767,6 +768,113 @@ void test_config_screen_care() {
   TEST_ASSERT_EQUAL(-1, saverStyleIndex("pipes", 0));
 }
 
+// ---- station history ----------------------------------------------------------
+
+namespace {
+constexpr int64_t kT0 = 1797724800;  // 2026-12-20 00:00 UTC, a slot boundary
+constexpr int64_t kSlot = kHistorySlotSec;
+const uint8_t kOn = historySlot(StationState::OnAir);
+const uint8_t kOff = historySlot(StationState::OffAir);
+const uint8_t kDeg = historySlot(StationState::Degraded);
+}  // namespace
+
+void test_history_records_and_fills_short_gaps() {
+  StationHistory h;
+  uint8_t s[kHistorySlots];
+  TEST_ASSERT_FALSE(h.slots("A", kT0, s));
+  TEST_ASSERT_EQUAL(-1, h.since("A").at);
+  // Every minute for an hour: on air.
+  for (int m = 0; m < 60; ++m) h.record("A", StationState::OnAir, kT0 + m * 60, 600);
+  TEST_ASSERT_TRUE(h.slots("A", kT0 + 59 * 60, s));
+  for (int i = 0; i < kHistorySlots - 12; ++i) TEST_ASSERT_EQUAL(0, s[i]);  // before the first reading
+  for (int i = kHistorySlots - 12; i < kHistorySlots; ++i) TEST_ASSERT_EQUAL(kOn, s[i]);
+  // A 9-minute gap (allowed 10) is bridged with the previous state ...
+  h.record("A", StationState::OnAir, kT0 + 69 * 60, 600);
+  h.slots("A", kT0 + 69 * 60, s);
+  TEST_ASSERT_EQUAL(kOn, s[kHistorySlots - 2]);
+  TEST_ASSERT_EQUAL(kOn, s[kHistorySlots - 1]);
+  // ... a 30-minute one is not: no data in between.
+  h.record("A", StationState::OnAir, kT0 + 99 * 60, 600);
+  h.slots("A", kT0 + 99 * 60, s);
+  TEST_ASSERT_EQUAL(kOn, s[kHistorySlots - 1]);
+  for (int i = kHistorySlots - 6; i < kHistorySlots - 1; ++i) TEST_ASSERT_EQUAL(0, s[i]);
+  TEST_ASSERT_EQUAL(kOn, s[kHistorySlots - 7]);
+  // Asked later without new readings: the recent slots are empty.
+  h.slots("A", kT0 + 99 * 60 + 3 * kSlot, s);
+  TEST_ASSERT_EQUAL(kOn, s[kHistorySlots - 4]);
+  for (int i = kHistorySlots - 3; i < kHistorySlots; ++i) TEST_ASSERT_EQUAL(0, s[i]);
+}
+
+void test_history_brief_outage_wins_its_slot() {
+  StationHistory h;
+  uint8_t s[kHistorySlots];
+  h.record("A", StationState::OnAir, kT0, 600);
+  h.record("A", StationState::OffAir, kT0 + 60, 600);
+  h.record("A", StationState::OnAir, kT0 + 120, 600);
+  h.record("A", StationState::Degraded, kT0 + kSlot, 600);
+  h.record("A", StationState::OnAir, kT0 + kSlot + 60, 600);
+  h.slots("A", kT0 + kSlot + 60, s);
+  TEST_ASSERT_EQUAL(kOff, s[kHistorySlots - 2]);
+  TEST_ASSERT_EQUAL(kDeg, s[kHistorySlots - 1]);
+  TEST_ASSERT_EQUAL(kOff, worseSlot(kOff, kDeg));
+  TEST_ASSERT_EQUAL(kOn, worseSlot(0, kOn));
+  TEST_ASSERT_EQUAL(kOn, worseSlot(kOn, 0));
+}
+
+void test_history_window_rolls_and_stations_are_separate() {
+  StationHistory h;
+  uint8_t s[kHistorySlots];
+  h.record("A", StationState::OffAir, kT0, 600);
+  h.record("B", StationState::OnAir, kT0, 600);
+  h.slots("A", kT0, s);
+  TEST_ASSERT_EQUAL(kOff, s[kHistorySlots - 1]);
+  h.slots("B", kT0, s);
+  TEST_ASSERT_EQUAL(kOn, s[kHistorySlots - 1]);
+  // Still in the window 23 h 55 min later, gone after 24 h.
+  h.slots("A", kT0 + (kHistorySlots - 1) * kSlot, s);
+  TEST_ASSERT_EQUAL(kOff, s[0]);
+  h.slots("A", kT0 + kHistorySlots * kSlot, s);
+  for (int i = 0; i < kHistorySlots; ++i) TEST_ASSERT_EQUAL(0, s[i]);
+  // Back after two days off (no bridging): only the new reading, no stale ring contents.
+  h.record("A", StationState::OnAir, kT0 + 2 * 86400, 86400 * 3);
+  h.slots("A", kT0 + 2 * 86400, s);
+  TEST_ASSERT_EQUAL(kOn, s[kHistorySlots - 1]);
+  for (int i = 0; i < kHistorySlots - 1; ++i) TEST_ASSERT_EQUAL(kOff, s[i]);  // bridged: maxGap allowed it
+  StationHistory g;
+  g.record("A", StationState::OffAir, kT0, 600);
+  g.record("A", StationState::OnAir, kT0 + 2 * 86400, 600);
+  g.slots("A", kT0 + 2 * 86400, s);
+  for (int i = 0; i < kHistorySlots - 1; ++i) TEST_ASSERT_EQUAL(0, s[i]);
+  TEST_ASSERT_EQUAL(kOn, s[kHistorySlots - 1]);
+  // Clock stepping back a little: merged, never crashes; far back: ignored.
+  g.record("A", StationState::OffAir, kT0 + 2 * 86400 - kSlot, 600);
+  g.record("A", StationState::OffAir, kT0, 600);
+  g.slots("A", kT0 + 2 * 86400, s);
+  TEST_ASSERT_EQUAL(kOff, s[kHistorySlots - 2]);
+  // Bounded number of stations.
+  StationHistory many;
+  for (size_t i = 0; i < kHistoryMaxStations + 5; ++i)
+    many.record("S" + std::to_string(i), StationState::OnAir, kT0, 600);
+  TEST_ASSERT_TRUE(many.slots("S0", kT0, s));
+  TEST_ASSERT_FALSE(many.slots("S" + std::to_string(kHistoryMaxStations), kT0, s));
+}
+
+void test_history_since() {
+  StationHistory h;
+  h.record("A", StationState::OnAir, kT0, 600);
+  h.record("A", StationState::OnAir, kT0 + 60, 600);
+  TEST_ASSERT_EQUAL(kT0, h.since("A").at);
+  TEST_ASSERT_FALSE(h.since("A").exact);  // only "at least since" the first reading
+  h.record("A", StationState::OffAir, kT0 + 120, 600);
+  h.record("A", StationState::OffAir, kT0 + 180, 600);
+  TEST_ASSERT_EQUAL(kT0 + 120, h.since("A").at);
+  TEST_ASSERT_TRUE(h.since("A").exact);
+  h.record("A", StationState::OnAir, kT0 + 240, 600);
+  TEST_ASSERT_EQUAL(kT0 + 240, h.since("A").at);
+  h.record("A", StationState::OnAir, -1, 600);  // no clock: ignored
+  TEST_ASSERT_EQUAL(kT0 + 240, h.since("A").at);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_feed_live_sample);
@@ -811,6 +919,10 @@ int main() {
   RUN_TEST(test_screen_care_dark_refresh_then_sleep);
   RUN_TEST(test_care_shift_orbit);
   RUN_TEST(test_config_screen_care);
+  RUN_TEST(test_history_records_and_fills_short_gaps);
+  RUN_TEST(test_history_brief_outage_wins_its_slot);
+  RUN_TEST(test_history_window_rolls_and_stations_are_separate);
+  RUN_TEST(test_history_since);
   RUN_TEST(test_config_defaults_roundtrip);
   RUN_TEST(test_config_full_and_errors);
   RUN_TEST(test_config_bad_json_keeps_cfg);

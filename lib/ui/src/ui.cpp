@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "confirm_gate.h"
+#include "history.h"
 #include "status.h"
 #include "tap_filter.h"
 
@@ -24,6 +25,7 @@ constexpr uint32_t kMuted = 0x9AA4AE;
 constexpr uint32_t kAccent = 0x3D8BFD;
 constexpr uint32_t kWarn = 0xE0A000;
 constexpr uint32_t kBad = 0xD32F2F;
+constexpr uint32_t kNoHistory = 0x2A3440;  // history strip: no reading
 
 lv_color_t c(uint32_t rgb) { return lv_color_hex(rgb); }
 
@@ -48,6 +50,8 @@ struct StationRow {
   lv_obj_t* row = nullptr;
   lv_obj_t* badge = nullptr;
   lv_obj_t* badgeLabel = nullptr;
+  lv_obj_t* badgeAge = nullptr;  // how long it has been in this state
+  lv_obj_t* strip = nullptr;     // last 24 h along the bottom of the row
   lv_obj_t* call = nullptr;
   lv_obj_t* detail = nullptr;
 };
@@ -101,6 +105,7 @@ struct State {
   int shiftX = 0, shiftY = 0;
   lv_obj_t* title = nullptr;
   lv_obj_t* clock = nullptr;
+  lv_obj_t* utc = nullptr;
   lv_obj_t* wifiIcon = nullptr;
   lv_obj_t* bars[4] = {};
   lv_obj_t* ssid = nullptr;
@@ -124,6 +129,9 @@ struct State {
   lv_obj_t* detailInfo = nullptr;
   std::vector<lv_obj_t*> detailInfoLabels;  // label, value, label, value...
   lv_obj_t* detailAge = nullptr;
+  lv_obj_t* detailHist = nullptr;   // since + 24 h strip
+  lv_obj_t* detailSince = nullptr;
+  lv_obj_t* detailStrip = nullptr;
   std::string detailUrl;
 
   // settings
@@ -207,6 +215,9 @@ Layout makeLayout(int w, int h) {
   }
   return L;
 }
+
+void onStripDraw(lv_event_t* e);
+constexpr uintptr_t kDetailStrip = UINTPTR_MAX;  // strip user data: the detail screen's station
 
 // Only touch the label when the text changes (avoids redrawing every second).
 void setText(lv_obj_t* l, const char* text) {
@@ -520,7 +531,8 @@ void buildMain() {
   lv_obj_set_style_pad_right(top, 3, 0);
   lv_obj_set_style_pad_column(top, L.pad + 2, 0);
   S.title = label(top, L.f.body, kText, "WA0RC");
-  S.clock = label(top, L.f.body, kMuted, "");
+  S.clock = label(top, L.f.body, kText, "");
+  S.utc = label(top, L.f.body, kMuted, "");
   S.wifiIcon = label(top, L.f.body, kMuted, LV_SYMBOL_WIFI);
   buildBars(top, L.top / 2);
   S.ssid = label(top, L.f.small, kMuted, "");
@@ -613,11 +625,25 @@ StationRow makeRow(int rowH, size_t index) {
 
   r.badge = plain(r.row);
   lv_obj_set_clickable(r.badge, false);  // the whole row is one button
-  lv_obj_set_size(r.badge, L.badgeW, std::min(rowH - 2 * L.pad, L.portrait ? 44 : 36));
+  const int smallH = lv_font_get_line_height(L.f.small);
+  lv_obj_set_size(r.badge, L.badgeW, std::min(rowH - 2 * L.pad, std::max(L.portrait ? 44 : 36, 2 * smallH + 4)));
   lv_obj_set_style_radius(r.badge, 5, 0);
   lv_obj_set_style_bg_opa(r.badge, LV_OPA_COVER, 0);
+  lv_obj_set_flex_flow(r.badge, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(r.badge, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   r.badgeLabel = label(r.badge, L.f.small, 0xFFFFFF, "");
-  lv_obj_center(r.badgeLabel);
+  r.badgeAge = label(r.badge, L.f.small, 0xFFFFFF, "");
+  lv_obj_set_style_text_opa(r.badgeAge, LV_OPA_80, 0);
+  lv_obj_set_hidden(r.badgeAge, true);
+
+  // Last 24 h in the row's bottom padding, under the badge and the text.
+  r.strip = plain(r.row);
+  lv_obj_set_clickable(r.strip, false);
+  lv_obj_set_ignore_layout(r.strip, true);
+  lv_obj_set_size(r.strip, lv_pct(100), std::min(5, L.pad - 1));
+  lv_obj_align(r.strip, LV_ALIGN_BOTTOM_MID, 0, L.pad - 1);
+  lv_obj_add_event_cb(r.strip, onStripDraw, LV_EVENT_DRAW_MAIN, reinterpret_cast<void*>(index));
+  lv_obj_set_hidden(r.strip, true);
 
   lv_obj_t* col = plain(r.row);
   lv_obj_set_clickable(col, false);
@@ -645,6 +671,33 @@ void setBadge(lv_obj_t* badge, lv_obj_t* text, const Station& st) {
   lv_obj_set_style_text_color(text, c(sdm::stateTextColor(st.state)), 0);
   const bool raw = st.state == sdm::StationState::Unknown && !st.rawState.empty();
   setText(text, raw ? st.rawState.c_str() : sdm::stateLabel(st.state));
+}
+
+const char* stateName(const Station& st) {
+  const bool raw = st.state == sdm::StationState::Unknown && !st.rawState.empty();
+  return raw ? st.rawState.c_str() : sdm::stateLabel(st.state);
+}
+
+// "2 h", or "2 h+" when no change has been seen yet (only "at least").
+std::string stateAge(const Station& st, int64_t now) {
+  if (st.since < 0 || now < 0) return "";
+  const std::string age = sdm::formatAge(static_cast<uint32_t>(std::max<int64_t>(0, now - st.since)));
+  return st.sinceExact ? age : age + "+";
+}
+
+std::string sinceText(const Station& st, int64_t now) {
+  if (st.since < 0 || now < 0) return "Last 24 hours";
+  const int64_t secs = std::max<int64_t>(0, now - st.since);
+  const std::string age = sdm::formatAge(static_cast<uint32_t>(secs));
+  const std::string name = stateName(st);
+  if (!st.sinceExact) return name + " for at least " + age + " (since the monitor started)";
+  if (secs < 20 * 3600 && !st.sinceClock.empty()) return name + " since " + st.sinceClock + " (" + age + ")";
+  return name + " for " + age;
+}
+
+// "14:32  20:32Z"
+std::string clockLine(const Model& m) {
+  return m.clock + (m.clockUtc.empty() ? "" : "  " + m.clockUtc + "Z");
 }
 
 lv_obj_t* wrapLabel(lv_obj_t* parent, const lv_font_t* f, uint32_t color) {
@@ -699,6 +752,23 @@ void buildDetail(const Station& st) {
   lv_obj_set_size(S.detailInfo, lv_pct(100), LV_SIZE_CONTENT);
   lv_obj_set_flex_flow(S.detailInfo, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_style_pad_row(S.detailInfo, 2, 0);
+
+  S.detailHist = plain(col);
+  lv_obj_set_size(S.detailHist, lv_pct(100), LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(S.detailHist, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(S.detailHist, 3, 0);
+  S.detailSince = wrapLabel(S.detailHist, L.f.small, kText);
+  S.detailStrip = plain(S.detailHist);
+  lv_obj_set_size(S.detailStrip, lv_pct(100), 2 * L.pad + 2);
+  lv_obj_add_event_cb(S.detailStrip, onStripDraw, LV_EVENT_DRAW_MAIN, reinterpret_cast<void*>(kDetailStrip));
+  lv_obj_t* ends = plain(S.detailHist);
+  lv_obj_set_size(ends, lv_pct(100), LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(ends, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(ends, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  label(ends, L.f.small, kMuted, "24 h ago");
+  label(ends, L.f.small, kMuted, "now");
+  lv_obj_set_hidden(S.detailHist, true);
+
   S.detailAge = wrapLabel(col, L.f.small, kMuted);
 
   if (!st.dashboard.empty()) {
@@ -739,8 +809,12 @@ void updateDetail(const Station& st, const Model& m) {
     setText(S.detailText, ("Last good data " + age + (m.lastError.empty() ? "" : "\n" + m.lastError)).c_str());
     setText(S.detailAge, "");
     lv_obj_set_hidden(S.detailInfo, true);
+    lv_obj_set_hidden(S.detailHist, true);
     return;
   }
+  lv_obj_set_hidden(S.detailHist, st.history.empty());
+  setText(S.detailSince, sinceText(st, m.nowEpoch).c_str());
+  lv_obj_invalidate(S.detailStrip);
   setBadge(S.detailBadge, S.detailBadgeLabel, st);
   std::string text = st.detail;
   if (!st.reason.empty()) text += (text.empty() ? "Reason: " : "\nReason: ") + st.reason;
@@ -765,6 +839,46 @@ const Station* findStation(const Model& m, const std::string& call) {
   for (const auto& s : m.stations)
     if (s.call == call) return &s;
   return nullptr;
+}
+
+// One pixel column per share of the 24 h; a column covering several slots
+// shows the worst, so a 5-minute outage never disappears on a narrow strip.
+void drawHistory(lv_layer_t* layer, const lv_area_t& a, const std::vector<uint8_t>& h) {
+  const int w = lv_area_get_width(&a);
+  const int n = static_cast<int>(h.size());
+  if (w <= 0 || n == 0) return;
+  lv_draw_rect_dsc_t d;
+  lv_draw_rect_dsc_init(&d);
+  d.bg_opa = LV_OPA_COVER;
+  auto colorAt = [&](int px) {
+    const int from = px * n / w;
+    const int to = std::max(from + 1, (px + 1) * n / w);
+    uint8_t v = 0;
+    for (int i = from; i < to && i < n; ++i) v = sdm::worseSlot(v, h[i]);
+    return v == 0 ? kNoHistory : sdm::stateColor(static_cast<sdm::StationState>(v - 1));
+  };
+  int runStart = 0;
+  uint32_t runColor = colorAt(0);
+  for (int px = 1; px <= w; ++px) {
+    const uint32_t col = px < w ? colorAt(px) : runColor + 1;  // force the last run out
+    if (col == runColor) continue;
+    const lv_area_t r = {a.x1 + runStart, a.y1, a.x1 + px - 1, a.y2};
+    d.bg_color = c(runColor);
+    lv_draw_rect(layer, &d, &r);
+    runStart = px;
+    runColor = col;
+  }
+}
+
+void onStripDraw(lv_event_t* e) {
+  const auto idx = reinterpret_cast<uintptr_t>(lv_event_get_user_data(e));
+  const Station* st = idx == kDetailStrip ? findStation(S.model, S.detailCall)
+                      : idx < S.model.stations.size() ? &S.model.stations[idx]
+                                                      : nullptr;
+  if (!st) return;
+  lv_area_t a;
+  lv_obj_get_coords(lv_event_get_current_target_obj(e), &a);
+  drawHistory(lv_event_get_layer(e), a, st->history);
 }
 
 void buildSettings() {
@@ -1031,7 +1145,7 @@ void saverFillBlock() {
   if (!v.block) return;
   const Layout& L = S.L;
   const Model& m = S.model;
-  setText(v.blockClock, m.clock.c_str());
+  setText(v.blockClock, clockLine(m).c_str());
   const bool noData = !S.haveModel || !m.haveData || m.stale;
   const uint32_t n = noData ? 1 : static_cast<uint32_t>(m.stations.size());
   if (lv_obj_get_child_count(v.blockList) != n) {
@@ -1344,7 +1458,12 @@ void update(const Model& m) {
 
   // Top bar.
   setText(S.clock, m.clock.c_str());
-  setText(S.ssid, wifiLine(m).c_str());
+  setText(S.utc, m.clockUtc.empty() ? "" : (m.clockUtc + "Z").c_str());
+  // The network's name is under Settings; here only trouble is spelled out,
+  // in the title's place: the bar has no room for both next to two clocks.
+  const bool trouble = m.wifi != WifiState::Connected;
+  setText(S.ssid, trouble ? wifiLine(m).c_str() : "");
+  lv_obj_set_hidden(S.title, L.portrait || trouble);
   const int bars = m.wifi == WifiState::Connected ? sdm::rssiBars(m.rssi) : 0;
   const uint32_t barOn = bars >= 2 ? 0x4CC26A : kWarn;
   for (int i = 0; i < 4; ++i) lv_obj_set_style_bg_color(S.bars[i], c(i < bars ? barOn : 0x3A444F), 0);
@@ -1365,6 +1484,12 @@ void update(const Model& m) {
     const Station& st = m.stations[i];
     StationRow& r = S.rows[i];
     setBadge(r.badge, r.badgeLabel, st);
+    const std::string age = stateAge(st, m.nowEpoch);
+    setText(r.badgeAge, age.c_str());
+    lv_obj_set_style_text_color(r.badgeAge, c(sdm::stateTextColor(st.state)), 0);
+    lv_obj_set_hidden(r.badgeAge, age.empty());
+    lv_obj_set_hidden(r.strip, st.history.empty());
+    lv_obj_invalidate(r.strip);
     setText(r.call, st.call.c_str());
     std::string sub = st.label;
     if (!st.detail.empty()) sub += sub.empty() ? st.detail : " - " + st.detail;

@@ -20,6 +20,12 @@ struct Station {
   // Detail screen only.
   std::string reason, dashboard;
   std::vector<sdm::StationInfo> info;
+  // From the device's own readings (history.h); empty/-1 when the wall clock
+  // is unknown.
+  int64_t since = -1;        // the current state began (epoch)
+  bool sinceExact = false;   // false: only "at least since" (no change seen yet)
+  std::string sinceClock;    // `since` as local "14:02"
+  std::vector<uint8_t> history;  // last 24 h, oldest first, sdm::kHistorySlots values
 };
 
 enum class WifiState { NotConfigured, Connecting, Connected, Disconnected };
@@ -43,6 +49,7 @@ struct Model {
   // Info
   int64_t nowEpoch = -1;     // wall time, -1 when unknown
   std::string clock;         // "14:35", empty when unknown
+  std::string clockUtc;      // "20:35", empty when unknown
   std::vector<std::string> configErrors;
   std::string configSource;  // "SD card", "internal memory", "defaults"
   std::string scheduleText;  // "Mon-Fri 07:00-18:00"

@@ -79,8 +79,16 @@ in CI but haven't been run on a real board; see
   firmware updates go over USB or as `/wa0rc/firmware.bin` on the card.
 - **On-screen Wi-Fi setup:** scan, pick, type the password on the touch
   keyboard, test, save. Several networks in priority order.
-- **Station details:** tap a station to see its full status, the data's age and a
-  QR code for its public status page.
+- **Local and UTC time** side by side in the top bar.
+- **How long and how it went:** each station's badge shows how long it has
+  been in its state (`3 h`; `3 h+` when it hasn't changed since the monitor
+  started), and a strip along the bottom of its row shows the last 24 hours
+  (green on air, amber degraded, red off air, blue maintenance, dark = no
+  data), oldest on the left. Even a 5-minute outage shows. The monitor keeps
+  this itself from its fetches, in memory: a restart starts it over.
+- **Station details:** tap a station to see its full status, since when it has
+  been in that state, a larger 24-hour strip, the data's age and a QR code for
+  its public status page.
 - **Four orientations**, cycled with the ⟳ button; the layout adapts to
   portrait and landscape.
 - **Screen schedule:** backlight on 07:00–18:00 Mon–Fri (configurable,

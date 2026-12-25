@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "history.h"
 #include "ui.h"
 
 namespace {
@@ -418,6 +419,81 @@ void test_saver_every_kind_runs_in_every_layout_and_is_freed() {
   }
 }
 
+// Local and UTC time in the top bar; the network name only when it's in trouble.
+void test_top_bar_clocks_and_wifi_trouble() {
+  ui::Model m = okModel();
+  m.clock = "14:32";
+  m.clockUtc = "20:32";
+  ui::update(m);
+  run(50);
+  assertShown("14:32");
+  assertShown("20:32Z");
+  assertNotShown("Guest");  // under Settings instead
+  m.wifi = ui::WifiState::Disconnected;
+  ui::update(m);
+  run(50);
+  assertShown("Wi-Fi lost");
+  m.clock.clear();
+  m.clockUtc.clear();
+  ui::update(m);
+  run(50);
+  assertNotShown("Z");
+  show(240, 320, 0);  // portrait: both clocks still fit
+  ui::update(okModel());
+  m = okModel();
+  m.clock = "14:32";
+  m.clockUtc = "20:32";
+  ui::update(m);
+  run(50);
+  assertShown("20:32Z");
+  ui::showSettings();
+  run(50);
+  assertShown("Guest");
+}
+
+// How long each station has been in its state, and 24 h of history.
+void test_state_age_and_history() {
+  ui::Model m = okModel();
+  for (const char* t : {"h+", "24 h ago"}) assertNotShown(t);  // no clock, no history: nothing invented
+  const int64_t now = m.nowEpoch;
+  for (auto& st : m.stations) st.history.assign(sdm::kHistorySlots, sdm::historySlot(sdm::StationState::OnAir));
+  m.stations[0].since = now - 3 * 3600;  // unchanged since the monitor started
+  m.stations[0].sinceClock = "11:32";
+  m.stations[1].since = now - 125 * 60;  // changed 2 h ago
+  m.stations[1].sinceExact = true;
+  m.stations[1].sinceClock = "12:27";
+  ui::update(m);
+  run(50);
+  assertShown("3 h+");
+  assertShown("2 h");
+  tap("KD0JWD-5");  // no `since`: no age, still a strip
+  assertShown("Last 24 hours");
+  assertShown("24 h ago");
+  tap(LV_SYMBOL_LEFT);
+  tap("KD0JWD");
+  assertShown("DEGRADED since 12:27 (2 h)");
+  assertShown("now");
+  tap(LV_SYMBOL_LEFT);
+  tap("WA0RC-B");
+  assertShown("for at least 3 h");
+  // Stale data: the history goes with the state.
+  m.stale = true;
+  ui::update(m);
+  run(50);
+  assertNotShown("24 h ago");
+  assertNotShown("at least");
+  tap(LV_SYMBOL_LEFT);
+  // The screensaver block shows both clocks.
+  m = okModel();
+  m.clock = "14:32";
+  m.clockUtc = "20:32";
+  ui::update(m);
+  ui::showSaver(ui::Saver::Bounce);
+  run(50);
+  assertShown("14:32  20:32Z");
+  ui::closeSaver();
+}
+
 int main() {
   lv_init();
   lv_tick_set_cb([]() -> uint32_t { return nowMs; });
@@ -463,5 +539,7 @@ int main() {
   RUN_TEST(test_station_detail_is_freed);
   RUN_TEST(test_saver_shows_states_and_closes);
   RUN_TEST(test_saver_every_kind_runs_in_every_layout_and_is_freed);
+  RUN_TEST(test_top_bar_clocks_and_wifi_trouble);
+  RUN_TEST(test_state_age_and_history);
   return UNITY_END();
 }

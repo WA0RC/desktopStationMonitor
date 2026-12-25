@@ -17,6 +17,7 @@
 #include "feed.h"
 #include "fetcher.h"
 #include "fw_update.h"
+#include "history.h"
 #include "idle_timer.h"
 #include "poller.h"
 #include "schedule.h"
@@ -48,6 +49,7 @@ store::Source cfgSource = store::Source::Defaults;
 sdm::Poller poller;
 Inflight inflight = Inflight::None;
 sdm::Feed feed;
+sdm::StationHistory history;
 bool haveData = false;
 uint32_t lastOkMs = 0;
 int64_t lastOkEpoch = -1;
@@ -259,15 +261,18 @@ std::string scheduleText() {
   return days + " " + sdm::formatHhMm(s.onMinute) + "-" + sdm::formatHhMm(s.offMinute);
 }
 
-std::string localClock(int64_t epoch, bool seconds) {
+std::string formatClock(int64_t epoch, bool seconds, bool utc) {
   if (epoch < sdm::kClockValidAfter) return "";
   time_t t = static_cast<time_t>(epoch);
   struct tm tm {};
-  localtime_r(&t, &tm);
+  if (utc) gmtime_r(&t, &tm);
+  else localtime_r(&t, &tm);
   char b[16];
   strftime(b, sizeof b, seconds ? "%H:%M:%S" : "%H:%M", &tm);
   return b;
 }
+
+std::string localClock(int64_t epoch, bool seconds) { return formatClock(epoch, seconds, false); }
 
 void pushModel() {
   const uint32_t now = millis();
@@ -280,8 +285,18 @@ void pushModel() {
   m.haveData = haveData;
   const uint32_t sinceOk = haveData ? (now - lastOkMs) / 1000 : 0;
   m.stale = sdm::isStale(haveData, sinceOk, clockValid(), time(nullptr), feed.generatedAt, cfg.staleSeconds);
-  for (const auto& s : feed.stations) 
+  const int64_t nowEpoch = clockValid() ? static_cast<int64_t>(time(nullptr)) : -1;
+  uint8_t slots[sdm::kHistorySlots];
+  for (const auto& s : feed.stations) {
     m.stations.push_back({s.call, s.label, s.detail, s.rawState, s.state, s.reason, s.dashboard, s.info});
+    ui::Station& st = m.stations.back();
+    if (nowEpoch < 0 || !history.slots(s.call, nowEpoch, slots)) continue;
+    st.history.assign(slots, slots + sdm::kHistorySlots);
+    const auto since = history.since(s.call);
+    st.since = since.at;
+    st.sinceExact = since.exact;
+    st.sinceClock = localClock(since.at, false);
+  }
   m.lastOkClock = localClock(lastOkEpoch, true);
   m.lastOkAgeSec = sinceOk;
   m.nextInSec = (poller.msUntilNext(now) + 999) / 1000;
@@ -289,8 +304,9 @@ void pushModel() {
   m.refreshAllowed = poller.manualAllowed(now);
   m.failures = poller.failures();
   m.lastError = lastError;
-  m.nowEpoch = clockValid() ? static_cast<int64_t>(time(nullptr)) : -1;
-  m.clock = clockValid() ? localClock(time(nullptr), false) : "";
+  m.nowEpoch = nowEpoch;
+  m.clock = localClock(nowEpoch, false);
+  m.clockUtc = formatClock(nowEpoch, false, true);
   for (const auto& e : cfgErrors) m.configErrors.push_back(e.field + ": " + e.message);
   m.configSource = store::sourceText(cfgSource);
   m.scheduleText = scheduleText();
@@ -333,6 +349,8 @@ void handleFetchResult() {
       haveData = true;
       lastOkMs = now;
       lastOkEpoch = clockValid() ? static_cast<int64_t>(time(nullptr)) : -1;
+      // A gap up to the NO DATA limit counts as the same state throughout.
+      for (const auto& s : feed.stations) history.record(s.call, s.state, lastOkEpoch, cfg.staleSeconds);
       lastError.clear();
       poller.succeeded(now);
       Serial.printf("feed ok: %u stations\n", static_cast<unsigned>(feed.stations.size()));
