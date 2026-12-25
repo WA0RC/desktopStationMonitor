@@ -42,8 +42,33 @@ See [`config.example.json`](../config.example.json).
 | `display.brightness` | `200` | 1–255 while the screen is on. |
 | `display.invert` | `false` | Flip panel colour inversion (some CYD batches show a negative image). |
 | `display.bgr` | `false` | Swap red and blue (some CYD batches). |
+| `display.saver_minutes` | `30` | Screensaver after this many minutes on the station screen without a touch. `0` = off, otherwise 5–240. |
+| `display.saver_seconds` | `60` | How long the screensaver runs (10–600). A tap ends it early and isn't passed on to the screen. |
+| `display.saver_style` | `cycle` | `bounce` (a block with the clock and every station's state, bouncing off the edges), `stars` (starfield), `mystify` (bouncing outlines), or `cycle` to take turns. |
+| `display.refresh_minutes` | `15` | When the screen turns off, cycle full-screen colours for this long with the backlight off, then put the panel to sleep (0–120). `0` = sleep at once. |
 | `touch` | (none) | Touch calibration written by the calibration screen. Delete it to recalibrate. |
 | `stations` | 3 WA0RC stations | Display order and the mode label shown under each call sign. Stations in the feed but not listed here appear last. |
+
+## Image retention
+
+LCD panels keep a faint copy of an image that stays put for hours (ghosting).
+It fades, but the station screen hardly changes, so the monitor works against it:
+
+- **Pixel drift:** the station screen moves by one pixel every 2 minutes,
+  through every offset up to 2 pixels in each direction (about 1.5 hours for a
+  full round). Nobody notices a one-pixel move; edges don't stay on the same
+  pixels.
+- **Screensaver** (`display.saver_*`): after 30 quiet minutes, a minute of
+  animation, then the station screen again. The `bounce` style still shows
+  each station's state. Open setup screens hold it off.
+- **In the dark:** turning the backlight off alone doesn't help, because the
+  panel keeps driving the same image. So when the screen turns off, it first
+  cycles full-screen colours with the backlight off (`display.refresh_minutes`),
+  then puts the panel to sleep so it drives nothing. A touch wakes it: the
+  backlight comes on once the current screen has been redrawn.
+
+With `schedule.enabled` set to `false` the screen never turns off, so only the
+drift and the screensaver run.
 
 ## SD card
 

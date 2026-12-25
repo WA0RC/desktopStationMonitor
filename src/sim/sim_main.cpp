@@ -205,6 +205,16 @@ void scenes(const std::string& tag) {
   ui::showSdResult(true, "Card formatted (FAT32, 14.8 GB free). Settings restored.");
   snap(tag + "-15-sd-done");
   ui::showMain();
+
+  ui::update(mixed);
+  ui::showSaver(ui::Saver::Bounce);
+  snap(tag + "-23-saver-bounce");
+  ui::showSaver(ui::Saver::Stars);
+  snap(tag + "-24-saver-stars");
+  ui::showSaver(ui::Saver::Mystify);
+  snap(tag + "-25-saver-mystify");
+  ui::closeSaver();
+  ui::update(m);
 }
 
 }  // namespace

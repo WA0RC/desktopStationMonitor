@@ -497,6 +497,21 @@ void pushPixels(int x, int y, int w, int h, const uint16_t* px) {
 
 void setBacklight(uint8_t level) { lcd.setBrightness(level); }
 
+void setPanelSleep(bool sleep) {
+  static bool asleep = false;
+  static uint32_t changedMs = 0;
+  if (sleep == asleep) return;
+  // ST7789 / ILI9341 / ST7796: wait 120 ms between sleep in and sleep out, and
+  // after sleep out before drawing.
+  const uint32_t since = millis() - changedMs;
+  if (since < 120) delay(120 - since);
+  lcd.getPanel()->setSleep(sleep);
+  if (!sleep) delay(120);
+  asleep = sleep;
+  changedMs = millis();
+  Serial.printf("panel %s\n", sleep ? "asleep" : "awake");
+}
+
 bool touchRaw(int& rawX, int& rawY) {
 #if SDM_TOUCH == SDM_TOUCH_XPT2046_OWN
   if (digitalRead(SDM_TOUCH_IRQ) == HIGH) return false;  // PENIRQ is low while touched

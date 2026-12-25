@@ -3,6 +3,7 @@
 #include <lvgl.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -51,6 +52,42 @@ struct StationRow {
   lv_obj_t* detail = nullptr;
 };
 
+// Screensaver animation state. Velocities are in pixels per second.
+constexpr int kStars = 28;      // one invalidated area each: below LVGL's 32
+constexpr int kTrail = 5;       // mystify: outlines per polygon, oldest first
+constexpr int kPolys = 2;
+
+struct Star {
+  float x = 0, y = 0, z = 1;    // z 1 (far) .. 0 (at the viewer)
+  lv_area_t drawn{0, 0, -1, -1};  // empty until drawn
+};
+
+struct Poly {
+  float x[4] = {}, y[4] = {}, vx[4] = {}, vy[4] = {};
+  lv_point_precise_t trail[kTrail][4] = {};
+  int filled = 0;  // trail entries in use
+};
+
+struct SaverState {
+  Saver kind = Saver::Bounce;
+  uint32_t lastMs = 0;
+  uint32_t rng = 0x9E3779B9u;
+  // bounce
+  lv_obj_t* block = nullptr;
+  lv_obj_t* blockClock = nullptr;
+  lv_obj_t* blockList = nullptr;
+  float bx = 0, by = 0, vx = 0, vy = 0;
+  int bounces = 0;
+  // stars, mystify
+  lv_obj_t* art = nullptr;
+  Star stars[kStars];
+  Poly polys[kPolys];
+  float hue = 0, sinceTrail = 0;
+  // panel refresh
+  int step = 0;
+  uint32_t stepMs = 0;
+};
+
 struct State {
   Callbacks cb;
   Layout L;
@@ -61,6 +98,7 @@ struct State {
   // main
   lv_obj_t* main = nullptr;
   lv_obj_t* body = nullptr;  // shifted for burn-in care
+  int shiftX = 0, shiftY = 0;
   lv_obj_t* title = nullptr;
   lv_obj_t* clock = nullptr;
   lv_obj_t* wifiIcon = nullptr;
@@ -123,6 +161,11 @@ struct State {
   lv_timer_t* sdTimer = nullptr;
   sdm::ConfirmGate gate;
   float debugProgress = -1;
+
+  // screensaver: built when shown, freed when closed (heap is tight)
+  lv_obj_t* saver = nullptr;
+  lv_timer_t* saverTimer = nullptr;
+  SaverState sv;
 
   // calibration
   lv_obj_t* cal = nullptr;
@@ -464,6 +507,7 @@ void buildMain() {
   S.main = screen();
   S.body = plain(S.main);
   lv_obj_set_size(S.body, L.w, L.h);
+  lv_obj_set_pos(S.body, S.shiftX, S.shiftY);
 
   // Top bar: WA0RC, clock, Wi-Fi, warnings, rotate, settings.
   lv_obj_t* top = plain(S.body);
@@ -947,6 +991,280 @@ void buildSd() {
   if (!S.sdTimer) S.sdTimer = lv_timer_create(sdTimerCb, 50, nullptr);
 }
 
+// ---- screensaver ---------------------------------------------------------------
+
+constexpr uint32_t kSaverFrameMs = 33;
+constexpr uint32_t kRefreshStepMs = 4000;
+// Panel refresh: full-screen colours, with the backlight off.
+constexpr uint32_t kRefreshColors[] = {0xFFFFFF, 0x000000, 0xFF0000, 0x00FF00, 0x0000FF, 0x808080};
+constexpr int kRefreshCount = sizeof kRefreshColors / sizeof kRefreshColors[0];
+// Border colours the bouncing block steps through, one per bounce.
+constexpr uint32_t kBounceColors[] = {0x3D8BFD, 0x4CC26A, 0xE0A000, 0xD94FD6, 0x30C8D8, 0xF06A3C};
+constexpr int kBounceCount = sizeof kBounceColors / sizeof kBounceColors[0];
+
+float rnd() {  // xorshift32, 0..1
+  uint32_t& x = S.sv.rng;
+  x ^= x << 13;
+  x ^= x >> 17;
+  x ^= x << 5;
+  return static_cast<float>(x >> 8) / 16777216.0f;
+}
+
+float rndSign() { return rnd() < 0.5f ? -1.0f : 1.0f; }
+
+bool areaEmpty(const lv_area_t& a) { return a.x2 < a.x1 || a.y2 < a.y1; }
+
+// Whatever loads another screen, the saver is freed.
+void onSaverClosed(lv_event_t*) {
+  if (!S.saver) return;
+  if (S.saverTimer) lv_timer_delete(S.saverTimer);
+  S.saverTimer = nullptr;
+  lv_obj_delete_async(S.saver);
+  S.saver = nullptr;
+  S.sv.block = S.sv.blockClock = S.sv.blockList = S.sv.art = nullptr;
+}
+
+// Bounce: the block shows the clock and each station's state, so a glance at
+// the saver still answers "is everything on the air?".
+void saverFillBlock() {
+  SaverState& v = S.sv;
+  if (!v.block) return;
+  const Layout& L = S.L;
+  const Model& m = S.model;
+  setText(v.blockClock, m.clock.c_str());
+  const bool noData = !S.haveModel || !m.haveData || m.stale;
+  const uint32_t n = noData ? 1 : static_cast<uint32_t>(m.stations.size());
+  if (lv_obj_get_child_count(v.blockList) != n) {
+    lv_obj_clean(v.blockList);
+    const int dot = lv_font_get_line_height(L.f.small) - 4;
+    for (uint32_t i = 0; i < n; ++i) {
+      lv_obj_t* row = plain(v.blockList);
+      lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+      lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+      lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+      lv_obj_set_style_pad_column(row, 6, 0);
+      lv_obj_t* d = plain(row);
+      lv_obj_set_size(d, dot, dot);
+      lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+      lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+      label(row, L.f.body, kText);
+      label(row, L.f.small, kMuted);
+    }
+  }
+  for (uint32_t i = 0; i < n; ++i) {
+    lv_obj_t* row = lv_obj_get_child(v.blockList, static_cast<int32_t>(i));
+    lv_obj_t* d = lv_obj_get_child(row, 0);
+    lv_obj_t* call = lv_obj_get_child(row, 1);
+    lv_obj_t* state = lv_obj_get_child(row, 2);
+    if (noData) {
+      lv_obj_set_style_bg_color(d, c(kWarn), 0);
+      setText(call, "NO DATA");
+      setText(state, "");
+      continue;
+    }
+    const Station& st = m.stations[i];
+    const uint32_t col = sdm::stateColor(st.state);
+    lv_obj_set_style_bg_color(d, c(col), 0);
+    lv_obj_set_style_text_color(state, c(col), 0);
+    setText(call, st.call.c_str());
+    const bool raw = st.state == sdm::StationState::Unknown && !st.rawState.empty();
+    setText(state, raw ? st.rawState.c_str() : sdm::stateLabel(st.state));
+  }
+}
+
+void buildBounce() {
+  const Layout& L = S.L;
+  SaverState& v = S.sv;
+  v.block = plain(S.saver);
+  lv_obj_set_size(v.block, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+  lv_obj_set_style_bg_color(v.block, c(kBar), 0);
+  lv_obj_set_style_bg_opa(v.block, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(v.block, 10, 0);
+  lv_obj_set_style_border_width(v.block, 2, 0);
+  lv_obj_set_style_border_color(v.block, c(kBounceColors[0]), 0);
+  lv_obj_set_style_pad_all(v.block, L.pad + 6, 0);
+  lv_obj_set_flex_flow(v.block, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(v.block, L.pad, 0);
+  lv_obj_t* top = plain(v.block);
+  lv_obj_set_size(top, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+  lv_obj_set_style_pad_column(top, 10, 0);
+  label(top, L.f.call, kText, "WA0RC");
+  v.blockClock = label(top, L.f.body, kMuted, "");
+  v.blockList = plain(v.block);
+  lv_obj_set_size(v.blockList, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(v.blockList, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(v.blockList, 3, 0);
+  saverFillBlock();
+  lv_obj_update_layout(S.saver);
+  const float speed = static_cast<float>(std::max(L.w, L.h)) / 9.0f;  // px/s
+  v.vx = speed * rndSign();
+  v.vy = speed * 0.75f * rndSign();
+  v.bx = rnd() * static_cast<float>(std::max<int32_t>(0, L.w - lv_obj_get_width(v.block)));
+  v.by = rnd() * static_cast<float>(std::max<int32_t>(0, L.h - lv_obj_get_height(v.block)));
+  lv_obj_set_pos(v.block, static_cast<int32_t>(v.bx), static_cast<int32_t>(v.by));
+}
+
+void tickBounce(float dt) {
+  const Layout& L = S.L;
+  SaverState& v = S.sv;
+  v.bx += v.vx * dt;
+  v.by += v.vy * dt;
+  const float maxX = static_cast<float>(std::max<int32_t>(0, L.w - lv_obj_get_width(v.block)));
+  const float maxY = static_cast<float>(std::max<int32_t>(0, L.h - lv_obj_get_height(v.block)));
+  bool hit = false;
+  if (v.bx < 0) { v.bx = 0; v.vx = std::fabs(v.vx); hit = true; }
+  if (v.bx > maxX) { v.bx = maxX; v.vx = -std::fabs(v.vx); hit = true; }
+  if (v.by < 0) { v.by = 0; v.vy = std::fabs(v.vy); hit = true; }
+  if (v.by > maxY) { v.by = maxY; v.vy = -std::fabs(v.vy); hit = true; }
+  if (hit) lv_obj_set_style_border_color(v.block, c(kBounceColors[++v.bounces % kBounceCount]), 0);
+  lv_obj_set_pos(v.block, static_cast<int32_t>(v.bx), static_cast<int32_t>(v.by));
+}
+
+// Stars: flying through a starfield. Each star is a 1-3 px square; only the
+// squares that moved are redrawn.
+void starSpawn(Star& s, bool anyDepth) {
+  s.x = rnd() * 2 - 1;
+  s.y = rnd() * 2 - 1;
+  s.z = anyDepth ? 0.15f + 0.85f * rnd() : 1.0f;
+}
+
+bool starArea(const Star& s, lv_area_t& a) {
+  const Layout& L = S.L;
+  const float k = 0.5f * static_cast<float>(std::min(L.w, L.h));
+  const int32_t x = static_cast<int32_t>(0.5f * L.w + s.x / s.z * k);
+  const int32_t y = static_cast<int32_t>(0.5f * L.h + s.y / s.z * k);
+  const int32_t size = s.z < 0.3f ? 3 : (s.z < 0.6f ? 2 : 1);
+  a = {x, y, x + size - 1, y + size - 1};
+  return a.x2 >= 0 && a.y2 >= 0 && a.x1 < L.w && a.y1 < L.h;
+}
+
+void tickStars(float dt) {
+  SaverState& v = S.sv;
+  for (Star& s : v.stars) {
+    s.z -= dt * 0.3f;
+    lv_area_t a;
+    bool jumped = false;
+    if (s.z < 0.05f || !starArea(s, a)) {
+      starSpawn(s, false);
+      starArea(s, a);
+      jumped = true;
+    }
+    if (areaEmpty(s.drawn) || jumped) {
+      if (!areaEmpty(s.drawn)) lv_obj_invalidate_area(v.art, &s.drawn);
+      lv_obj_invalidate_area(v.art, &a);
+    } else {
+      // Old and new spot in one area: at most one per star.
+      lv_area_t u = {std::min(a.x1, s.drawn.x1), std::min(a.y1, s.drawn.y1), std::max(a.x2, s.drawn.x2),
+                     std::max(a.y2, s.drawn.y2)};
+      lv_obj_invalidate_area(v.art, &u);
+    }
+    s.drawn = a;
+  }
+}
+
+// Mystify: two quadrilaterals whose corners bounce off the edges, each drawn
+// with a fading trail of its last few outlines, slowly changing colour.
+void buildMystify() {
+  const Layout& L = S.L;
+  SaverState& v = S.sv;
+  const float speed = static_cast<float>(std::max(L.w, L.h)) / 4.0f;
+  for (Poly& p : v.polys) {
+    for (int i = 0; i < 4; ++i) {
+      p.x[i] = rnd() * (L.w - 1);
+      p.y[i] = rnd() * (L.h - 1);
+      p.vx[i] = speed * (0.4f + 0.6f * rnd()) * rndSign();
+      p.vy[i] = speed * (0.4f + 0.6f * rnd()) * rndSign();
+      p.trail[kTrail - 1][i] = {static_cast<int32_t>(p.x[i]), static_cast<int32_t>(p.y[i])};
+    }
+    p.filled = 1;
+  }
+  v.hue = rnd() * 360;
+}
+
+void tickMystify(float dt) {
+  const Layout& L = S.L;
+  SaverState& v = S.sv;
+  const float maxX = static_cast<float>(L.w - 1), maxY = static_cast<float>(L.h - 1);
+  for (Poly& p : v.polys) {
+    for (int i = 0; i < 4; ++i) {
+      p.x[i] += p.vx[i] * dt;
+      p.y[i] += p.vy[i] * dt;
+      if (p.x[i] < 0) { p.x[i] = 0; p.vx[i] = std::fabs(p.vx[i]); }
+      if (p.x[i] > maxX) { p.x[i] = maxX; p.vx[i] = -std::fabs(p.vx[i]); }
+      if (p.y[i] < 0) { p.y[i] = 0; p.vy[i] = std::fabs(p.vy[i]); }
+      if (p.y[i] > maxY) { p.y[i] = maxY; p.vy[i] = -std::fabs(p.vy[i]); }
+    }
+  }
+  v.hue += dt * 20;
+  if (v.hue >= 360) v.hue -= 360;
+  // A new outline every 90 ms; redrawing only then keeps the CPU mostly idle.
+  v.sinceTrail += dt;
+  if (v.sinceTrail < 0.09f) return;
+  v.sinceTrail = 0;
+  for (Poly& p : v.polys) {
+    for (int t = 0; t < kTrail - 1; ++t)
+      for (int i = 0; i < 4; ++i) p.trail[t][i] = p.trail[t + 1][i];
+    for (int i = 0; i < 4; ++i) p.trail[kTrail - 1][i] = {static_cast<int32_t>(p.x[i]), static_cast<int32_t>(p.y[i])};
+    p.filled = std::min(p.filled + 1, kTrail);
+  }
+  lv_obj_invalidate(v.art);
+}
+
+void onArtDraw(lv_event_t* e) {
+  lv_layer_t* layer = lv_event_get_layer(e);
+  const SaverState& v = S.sv;
+  if (v.kind == Saver::Stars) {
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_opa = LV_OPA_COVER;
+    for (const Star& s : v.stars) {
+      if (areaEmpty(s.drawn)) continue;
+      const uint8_t g = static_cast<uint8_t>(255 - s.z * 135);  // nearer = brighter
+      d.bg_color = lv_color_make(g, g, g);
+      lv_draw_rect(layer, &d, &s.drawn);
+    }
+    return;
+  }
+  lv_draw_line_dsc_t d;
+  lv_draw_line_dsc_init(&d);
+  d.width = 2;
+  for (int k = 0; k < kPolys; ++k) {
+    const Poly& p = v.polys[k];
+    d.color = lv_color_hsv_to_rgb(static_cast<uint16_t>(static_cast<int>(v.hue) + k * 150) % 360, 90, 100);
+    const int first = kTrail - p.filled;
+    for (int t = first; t < kTrail; ++t) {
+      d.opa = static_cast<lv_opa_t>(LV_OPA_COVER * (t - first + 1) / p.filled);
+      for (int i = 0; i < 4; ++i) {
+        d.p1 = p.trail[t][i];
+        d.p2 = p.trail[t][(i + 1) % 4];
+        lv_draw_line(layer, &d);
+      }
+    }
+  }
+}
+
+void saverTimerCb(lv_timer_t*) {
+  SaverState& v = S.sv;
+  const uint32_t now = lv_tick_get();
+  float dt = static_cast<float>(now - v.lastMs) / 1000.0f;
+  v.lastMs = now;
+  if (dt > 0.2f) dt = 0.2f;  // after a stall (a fetch, a slow flush) don't jump
+  switch (v.kind) {
+    case Saver::Bounce: tickBounce(dt); break;
+    case Saver::Stars: tickStars(dt); break;
+    case Saver::Mystify: tickMystify(dt); break;
+    case Saver::PanelRefresh:
+      if (now - v.stepMs >= kRefreshStepMs) {
+        v.stepMs = now;
+        v.step = (v.step + 1) % kRefreshCount;
+        lv_obj_set_style_bg_color(S.saver, c(kRefreshColors[v.step]), 0);
+      }
+      break;
+  }
+}
+
 void buildAll(int w, int h) {
   S.L = makeLayout(w, h);
   buildMain();
@@ -1052,6 +1370,8 @@ void update(const Model& m) {
     if (!st.detail.empty()) sub += sub.empty() ? st.detail : " - " + st.detail;
     setText(r.detail, sub.c_str());
   }
+
+  if (S.sv.block) saverFillBlock();
 
   // Station detail, if open.
   if (S.detail) {
@@ -1186,7 +1506,10 @@ void showCalibration() {
 
 bool calibrating() { return S.calStep >= 0 && lv_screen_active() == S.cal; }
 
-bool interacting() { return S.main && lv_screen_active() != S.main; }
+bool interacting() {
+  lv_obj_t* a = lv_screen_active();
+  return S.main && a != S.main && (!S.saver || a != S.saver);
+}
 
 void calibrationRaw(bool down, int rawX, int rawY) {
   if (!S.calRawLabel) return;
@@ -1282,8 +1605,43 @@ void showConnectResult(bool ok, const std::string& message) {
 }
 
 void setShift(int dx, int dy) {
+  S.shiftX = dx;
+  S.shiftY = dy;
   if (S.body) lv_obj_set_pos(S.body, dx, dy);
 }
+
+void showSaver(Saver kind) {
+  if (S.saver) showMain();  // closes the open one first
+  SaverState& v = S.sv;
+  const uint32_t rng = v.rng;
+  v = SaverState();
+  v.rng = rng;
+  v.kind = kind;
+  v.lastMs = v.stepMs = lv_tick_get();
+  const Layout& L = S.L;
+  S.saver = screen();
+  lv_obj_set_style_bg_color(S.saver, c(kind == Saver::PanelRefresh ? kRefreshColors[0] : 0x000000), 0);
+  lv_obj_add_event_cb(S.saver, onSaverClosed, LV_EVENT_SCREEN_UNLOADED, nullptr);
+  if (kind == Saver::Bounce) {
+    buildBounce();
+  } else if (kind == Saver::Stars || kind == Saver::Mystify) {
+    v.art = plain(S.saver);
+    lv_obj_set_size(v.art, L.w, L.h);
+    lv_obj_add_event_cb(v.art, onArtDraw, LV_EVENT_DRAW_MAIN, nullptr);
+    if (kind == Saver::Stars)
+      for (Star& s : v.stars) starSpawn(s, true);
+    else
+      buildMystify();
+  }
+  S.saverTimer = lv_timer_create(saverTimerCb, kSaverFrameMs, nullptr);
+  lv_screen_load(S.saver);
+}
+
+void closeSaver() {
+  if (saverActive()) showMain();
+}
+
+bool saverActive() { return S.saver && lv_screen_active() == S.saver; }
 
 void debugShowPassword(const std::string& ssid) { openPassword(ssid); }
 

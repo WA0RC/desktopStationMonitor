@@ -40,6 +40,11 @@ void pushPixels(int x, int y, int w, int h, const uint16_t* px);
 // 0 = backlight off.
 void setBacklight(uint8_t level);
 
+// Panel sleep mode: the panel stops driving its cells (image-retention care)
+// but keeps its memory, which can still be written. Waking takes ~120 ms.
+// No-op on the RGB panel.
+void setPanelSleep(bool sleep);
+
 // False for capacitive touch: it reports panel pixels, so an identity
 // calibration is used (the calibration screen stays available).
 bool touchNeedsCalibration();

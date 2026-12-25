@@ -366,6 +366,58 @@ void test_station_detail_is_freed() {
   TEST_ASSERT_EQUAL(before, screens());
 }
 
+// Screensavers: none counts as a setup screen, the bouncing one keeps the
+// station states visible, and every one is freed when it closes.
+void test_saver_shows_states_and_closes() {
+  auto screens = [] { return disp->screen_cnt; };
+  const uint32_t before = screens();
+  ui::showSaver(ui::Saver::Bounce);
+  run(500);
+  TEST_ASSERT_TRUE(ui::saverActive());
+  TEST_ASSERT_FALSE(ui::interacting());
+  for (const char* t : {"WA0RC-B", "KD0JWD-5", "ON AIR", "DEGRADED", "OFF AIR"}) assertShown(t);
+  assertNotShown("Refresh");  // the station screen is gone
+  ui::Model stale = okModel();
+  stale.stale = true;
+  ui::update(stale);
+  run(50);
+  assertShown("NO DATA");
+  assertNotShown("ON AIR");
+  ui::closeSaver();
+  run(50);
+  TEST_ASSERT_FALSE(ui::saverActive());
+  TEST_ASSERT_FALSE(ui::interacting());
+  assertShown("Refresh");
+  TEST_ASSERT_EQUAL(before, screens());
+  ui::closeSaver();  // nothing open: no-op
+  TEST_ASSERT_FALSE(ui::interacting());
+}
+
+void test_saver_every_kind_runs_in_every_layout_and_is_freed() {
+  auto screens = [] { return disp->screen_cnt; };
+  const int sizes[][3] = {{320, 240, 1}, {240, 320, 0}, {480, 320, 1}, {320, 480, 0}, {480, 480, 0}};
+  for (const auto& sz : sizes) {
+    show(sz[0], sz[1], sz[2]);
+    const uint32_t before = screens();
+    for (ui::Saver k : {ui::Saver::Bounce, ui::Saver::Stars, ui::Saver::Mystify, ui::Saver::PanelRefresh}) {
+      ui::showSaver(k);
+      run(9000);  // bounces off edges, respawns stars, steps the refresh colours
+      TEST_ASSERT_TRUE(ui::saverActive());
+      TEST_ASSERT_EQUAL(before + 1, screens());
+      ui::showSaver(k);  // a second one replaces the first
+      run(50);
+      TEST_ASSERT_EQUAL(before + 1, screens());
+    }
+    ui::showSettings();  // any other screen ends the saver
+    run(50);
+    TEST_ASSERT_FALSE(ui::saverActive());
+    TEST_ASSERT_EQUAL(before, screens());
+    ui::showSaver(ui::Saver::Stars);
+    show(sz[0], sz[1], sz[2]);  // rotation while open
+    TEST_ASSERT_EQUAL(before, screens());
+  }
+}
+
 int main() {
   lv_init();
   lv_tick_set_cb([]() -> uint32_t { return nowMs; });
@@ -409,5 +461,7 @@ int main() {
   RUN_TEST(test_station_not_openable_while_stale);
   RUN_TEST(test_station_leaving_feed_closes_detail);
   RUN_TEST(test_station_detail_is_freed);
+  RUN_TEST(test_saver_shows_states_and_closes);
+  RUN_TEST(test_saver_every_kind_runs_in_every_layout_and_is_freed);
   return UNITY_END();
 }

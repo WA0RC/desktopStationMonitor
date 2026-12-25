@@ -85,8 +85,10 @@ in CI but haven't been run on a real board; see
   portrait and landscape.
 - **Screen schedule:** backlight on 07:00–18:00 Mon–Fri (configurable,
   DST-aware), no touch needed. At other times it turns off after 15 minutes
-  without a touch, and a touch turns it back on. The layout shifts a few
-  pixels every hour against image retention.
+  without a touch, and a touch turns it back on.
+- **Image-retention care:** the layout drifts a pixel at a time, a
+  screensaver runs for a minute every 30 quiet minutes (tap to dismiss), and
+  outside the schedule the panel exercises its pixels in the dark, then sleeps.
 - Certificate-checked HTTPS, with a fallback clock source when NTP is blocked.
 
 ## Docs

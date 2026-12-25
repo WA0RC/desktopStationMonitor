@@ -20,6 +20,7 @@
 #include "idle_timer.h"
 #include "poller.h"
 #include "schedule.h"
+#include "screen_care.h"
 #include "sd_status.h"
 #include "status.h"
 #include "tap_filter.h"
@@ -33,7 +34,7 @@ namespace {
 constexpr const char* kUserAgent = "wa0rc-desk-monitor/" FW_VERSION;
 constexpr const char* kTimeProbeUrl = "http://wa0rc.org/";
 constexpr uint32_t kNtpGraceMs = 15000;
-constexpr uint32_t kShiftEveryMs = 3600000;
+constexpr uint32_t kShiftEveryMs = 2 * 60 * 1000;  // one pixel; a full orbit in ~1.5 h
 constexpr uint32_t kAutoSetupAfterMs = 120000;
 constexpr uint32_t kSetupIdleMs = 180000;  // setup screens fall back to the main screen
 constexpr int kBufPixels = 480 * 10;  // same RAM cost on every board; 10 lines of the widest screen
@@ -60,8 +61,13 @@ bool autoSetupShown = false;
 
 bool backlightOn = true;
 sdm::IdleTimer idle;
+sdm::ScreenCare care;
+sdm::CareMode careMode = sdm::CareMode::Normal;
+uint32_t saversShown = 0;  // picks the next style for saver_style "cycle"
+bool wakePending = false;   // a touch on the dark screen: wake from loop()
+bool closeSaverPending = false;  // a touch on the saver: close it from loop()
 uint32_t lastShiftMs = 0;
-int shiftIdx = 0;
+uint32_t shiftStep = 0;
 uint32_t lastUiMs = 0;
 
 sdm::SdStatus sdStatus;
@@ -130,6 +136,24 @@ bool scheduleSaysOn() {
   return cfg.schedule.isOn(wday, minute);
 }
 
+void configureCare() {
+  sdm::CareTiming t;
+  t.saverEveryMs = static_cast<uint32_t>(cfg.display.saverMinutes) * 60000;
+  t.saverMs = static_cast<uint32_t>(cfg.display.saverSeconds) * 1000;
+  t.refreshMs = static_cast<uint32_t>(cfg.display.refreshMinutes) * 60000;
+  care.configure(t);
+}
+
+const char* careModeName(sdm::CareMode m) {
+  switch (m) {
+    case sdm::CareMode::Normal: return "normal";
+    case sdm::CareMode::Saver: return "screensaver";
+    case sdm::CareMode::Refresh: return "panel refresh";
+    default: return "panel asleep";
+  }
+}
+
+// Not from inside an LVGL callback: it may load screens and redraw at once.
 void applyBacklight() {
   // Outside the schedule the screen only goes dark once it has been idle for a
   // while. Setup screens count as activity; so does booting.
@@ -138,6 +162,37 @@ void applyBacklight() {
   const bool on = idle.active(now) || scheduleSaysOn();
   if (on != backlightOn) Serial.printf("backlight %s\n", on ? "on" : "off");
   if (!on && backlightOn) ui::cancelSdModal();  // never leave the erase dialog open in the dark
+
+  const sdm::CareMode was = careMode;
+  careMode = care.update(now, on, !ui::interacting());
+  if (careMode != was) {
+    Serial.printf("screen: %s\n", careModeName(careMode));
+    if (was == sdm::CareMode::Asleep) board::setPanelSleep(false);
+    switch (careMode) {
+      case sdm::CareMode::Normal:
+        ui::closeSaver();
+        break;
+      case sdm::CareMode::Saver: {
+        static const ui::Saver kinds[3] = {ui::Saver::Bounce, ui::Saver::Stars, ui::Saver::Mystify};
+        ui::showSaver(kinds[sdm::saverStyleIndex(cfg.display.saverStyle, saversShown++)]);
+        break;
+      }
+      case sdm::CareMode::Refresh:
+        ui::showSaver(ui::Saver::PanelRefresh);
+        break;
+      case sdm::CareMode::Asleep:
+        ui::closeSaver();
+        lv_refr_now(disp);  // leave the station screen in the panel's memory
+        board::setPanelSleep(true);
+        break;
+    }
+  }
+  if (on && !backlightOn) {
+    // Light up only once the panel shows the current screen, not what it
+    // held while dark (a refresh colour, an old clock).
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(disp);
+  }
   backlightOn = on;
   board::setBacklight(on ? static_cast<uint8_t>(cfg.display.brightness) : 0);
 }
@@ -147,7 +202,10 @@ void touchCb(lv_indev_t*, lv_indev_data_t* data) {
   const bool down = board::touchRaw(rx, ry);
   data->state = LV_INDEV_STATE_RELEASED;
   data->point = lastPoint;
-  if (down) idle.touch(millis());
+  if (down) {
+    idle.touch(millis());
+    care.touched(millis());
+  }
 
   if (ui::calibrating()) {
     const uint32_t now = millis();
@@ -162,12 +220,13 @@ void touchCb(lv_indev_t*, lv_indev_data_t* data) {
     return;
   }
   calTaps.reset();
-  if (!backlightOn) {
-    // Screen off: the touch only lights it; never pass it through (it could
-    // press a hidden button).
+  if (!backlightOn || ui::saverActive()) {
+    // Screen off or screensaver: the touch only brings back the station
+    // screen; never pass it through (it could press a hidden button).
     if (down) {
       swallowTouch = true;
-      applyBacklight();
+      if (backlightOn) closeSaverPending = true;
+      else wakePending = true;
     }
     return;
   }
@@ -490,6 +549,9 @@ void setup() {
 
   ui::init(board::width(), board::height(), board::nativeWidth(), board::nativeHeight(), cfg.display.rotation,
            callbacks());
+  int dx, dy;
+  sdm::careShift(shiftStep, dx, dy);  // start on the orbit: every later move is one pixel
+  ui::setShift(dx, dy);
 
   poller.setInterval(static_cast<uint32_t>(cfg.pollSeconds) * 1000);
   castore::begin(store::readExtraCa());
@@ -504,6 +566,7 @@ void setup() {
   if (!cfg.touch.valid || board::bootButtonHeld()) ui::showCalibration();
   else if (cfg.wifi.empty()) ui::showWifiSetup();
   pushModel();
+  configureCare();
   applyBacklight();
 }
 
@@ -513,16 +576,21 @@ void loop() {
   handleFetchResult();
   networkTick();
   uiTick();
-  if (now - lastUiMs >= 1000) {
+  if (now - lastUiMs >= 1000 || wakePending || closeSaverPending) {
     lastUiMs = now;
+    wakePending = false;
+    if (closeSaverPending) {
+      closeSaverPending = false;
+      ui::closeSaver();  // before the state machine notices, so it's instant
+    }
     applyBacklight();
     pushModel();
   }
   if (now - lastShiftMs >= kShiftEveryMs) {
     lastShiftMs = now;
-    static const int8_t shifts[4][2] = {{0, 0}, {2, 0}, {2, 2}, {0, 2}};
-    shiftIdx = (shiftIdx + 1) & 3;
-    ui::setShift(shifts[shiftIdx][0], shifts[shiftIdx][1]);
+    int dx, dy;
+    sdm::careShift(++shiftStep, dx, dy);
+    ui::setShift(dx, dy);
   }
   lv_timer_handler();
   delay(5);

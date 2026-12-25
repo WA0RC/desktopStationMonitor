@@ -84,7 +84,8 @@ void showStation(const std::string& call);  // detail screen; does nothing for a
 void showWifiSetup();   // starts a scan
 void showCalibration(); // touch calibration; app must feed raw points
 bool calibrating();
-// True while a screen other than the main one is open (setup in progress).
+// True while a screen other than the main one or a screensaver is open
+// (setup in progress).
 bool interacting();
 // Feed one debounced raw tap while calibrating.
 void calibrationTouch(float rawX, float rawY);
@@ -102,8 +103,17 @@ void showSdResult(bool ok, const std::string& message);
 void cancelSdModal();  // e.g. when the backlight turns off
 bool sdModalOpen();
 
-// Shift the main layout by a few pixels (burn-in care).
+// Shift the main layout by a few pixels (burn-in care). Kept across rebuild().
 void setShift(int dx, int dy);
+
+// Image-retention care (see screen_care.h). A saver replaces the main screen
+// until closeSaver() or until another screen is shown. Bounce keeps the
+// station states on screen; PanelRefresh cycles full-screen colours and is
+// meant to run with the backlight off.
+enum class Saver { Bounce, Stars, Mystify, PanelRefresh };
+void showSaver(Saver kind);
+void closeSaver();  // back to the main screen; does nothing without a saver
+bool saverActive();
 
 // For the simulator: open the password screen for `ssid`.
 void debugShowPassword(const std::string& ssid);
