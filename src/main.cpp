@@ -155,6 +155,12 @@ const char* careModeName(sdm::CareMode m) {
   }
 }
 
+// The configured style, or the next one in turn for "cycle".
+void showNextSaver() {
+  static const ui::Saver kinds[3] = {ui::Saver::Bounce, ui::Saver::Stars, ui::Saver::Mystify};
+  ui::showSaver(kinds[sdm::saverStyleIndex(cfg.display.saverStyle, saversShown++)]);
+}
+
 // Not from inside an LVGL callback: it may load screens and redraw at once.
 void applyBacklight() {
   // Outside the schedule the screen only goes dark once it has been idle for a
@@ -174,11 +180,9 @@ void applyBacklight() {
       case sdm::CareMode::Normal:
         ui::closeSaver();
         break;
-      case sdm::CareMode::Saver: {
-        static const ui::Saver kinds[3] = {ui::Saver::Bounce, ui::Saver::Stars, ui::Saver::Mystify};
-        ui::showSaver(kinds[sdm::saverStyleIndex(cfg.display.saverStyle, saversShown++)]);
+      case sdm::CareMode::Saver:
+        showNextSaver();
         break;
-      }
       case sdm::CareMode::Refresh:
         ui::showSaver(ui::Saver::PanelRefresh);
         break;
@@ -525,6 +529,11 @@ ui::Callbacks callbacks() {
     pushModel();
   };
   cb.sdFormat = [] { startFormat(); };
+  // Until a tap, like the real one; the care state stays Normal meanwhile.
+  cb.previewSaver = [] {
+    Serial.println("screen: screensaver preview");
+    showNextSaver();
+  };
   cb.calibrated = [](const sdm::TouchCal& c) {
     cfg.touch = c;
     saveConfig();

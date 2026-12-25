@@ -96,7 +96,7 @@ ui::Model okModel() {
   m.stations[2].sinceClock = "17:27";
   m.configSource = "SD card (/wa0rc/config.json)";
   m.scheduleText = "Mon-Fri 07:00-18:00";
-  m.version = "0.1.0-sim";
+  m.version = "0.2.0-sim";
   return m;
 }
 
@@ -170,7 +170,7 @@ void scenes(const std::string& tag) {
   ui::Model setup;
   setup.configSource = "defaults";
   setup.mac = "24:6F:28:AA:BB:CC";
-  setup.version = "0.1.0-sim";
+  setup.version = "0.2.0-sim";
   setup.scheduleText = "Mon-Fri 07:00-18:00";
   ui::update(setup);
   snap(tag + "-04-main-first-boot");

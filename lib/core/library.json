@@ -1,6 +1,6 @@
 {
   "name": "sdm-core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Board-independent logic for the WA0RC desktop station monitor (feed, config, schedule, polling, touch calibration).",
   "frameworks": "*",
   "platforms": "*",

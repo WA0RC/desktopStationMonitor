@@ -80,9 +80,10 @@ in CI but haven't been run on a real board; see
 - **On-screen Wi-Fi setup:** scan, pick, type the password on the touch
   keyboard, test, save. Several networks in priority order.
 - **Local and UTC time** side by side in the top bar.
-- **How long and how it went:** each station's badge shows how long it has
-  been in its state (`3 h`; `3 h+` when it hasn't changed since the monitor
-  started), and a strip along the bottom of its row shows the last 24 hours
+- **How long and how it went:** once the monitor has seen a station change
+  state, its row shows how long it has been in the new state (`for 3 h`).
+  Until then it shows nothing, since the only age it knows is its own uptime.
+  A strip along the bottom of its row shows the last 24 hours
   (green on air, amber degraded, red off air, blue maintenance, dark = no
   data), oldest on the left. Even a 5-minute outage shows. The monitor keeps
   this itself from its fetches, in memory: a restart starts it over.

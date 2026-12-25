@@ -75,6 +75,7 @@ struct Callbacks {
   std::function<void()> calibrationStarted;
   std::function<void()> sdRefresh;  // re-read card status, then update()
   std::function<void()> sdFormat;   // confirmed in the modal; app shows the busy screen
+  std::function<void()> previewSaver;  // app picks the style and calls showSaver()
 };
 
 // Builds all screens for a display of w x h. nativeW/H and rotation are needed

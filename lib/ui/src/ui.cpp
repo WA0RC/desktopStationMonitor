@@ -50,9 +50,9 @@ struct StationRow {
   lv_obj_t* row = nullptr;
   lv_obj_t* badge = nullptr;
   lv_obj_t* badgeLabel = nullptr;
-  lv_obj_t* badgeAge = nullptr;  // how long it has been in this state
   lv_obj_t* strip = nullptr;     // last 24 h along the bottom of the row
   lv_obj_t* call = nullptr;
+  lv_obj_t* age = nullptr;  // "for 2 h", once a change of state has been seen
   lv_obj_t* detail = nullptr;
 };
 
@@ -353,6 +353,10 @@ void onSettings(lv_event_t*) { showSettings(); }
 void onBackToMain(lv_event_t*) { showMain(); }
 void onWifiSetup(lv_event_t*) { showWifiSetup(); }
 void onCalibrate(lv_event_t*) { showCalibration(); }
+void onPreviewSaver(lv_event_t*) {
+  if (S.cb.previewSaver) S.cb.previewSaver();
+  else showSaver(Saver::Bounce);
+}
 void onSdCard(lv_event_t*) { showSdCard(); }
 void onSdRefresh(lv_event_t*) {
   setText(S.sdResult, "");
@@ -625,16 +629,11 @@ StationRow makeRow(int rowH, size_t index) {
 
   r.badge = plain(r.row);
   lv_obj_set_clickable(r.badge, false);  // the whole row is one button
-  const int smallH = lv_font_get_line_height(L.f.small);
-  lv_obj_set_size(r.badge, L.badgeW, std::min(rowH - 2 * L.pad, std::max(L.portrait ? 44 : 36, 2 * smallH + 4)));
+  lv_obj_set_size(r.badge, L.badgeW, std::min(rowH - 2 * L.pad, L.portrait ? 44 : 36));
   lv_obj_set_style_radius(r.badge, 5, 0);
   lv_obj_set_style_bg_opa(r.badge, LV_OPA_COVER, 0);
-  lv_obj_set_flex_flow(r.badge, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(r.badge, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   r.badgeLabel = label(r.badge, L.f.small, 0xFFFFFF, "");
-  r.badgeAge = label(r.badge, L.f.small, 0xFFFFFF, "");
-  lv_obj_set_style_text_opa(r.badgeAge, LV_OPA_80, 0);
-  lv_obj_set_hidden(r.badgeAge, true);
+  lv_obj_center(r.badgeLabel);
 
   // Last 24 h in the row's bottom padding, under the badge and the text.
   r.strip = plain(r.row);
@@ -652,9 +651,22 @@ StationRow makeRow(int rowH, size_t index) {
   lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
   lv_obj_set_style_pad_row(col, 1, 0);
-  r.call = label(col, L.f.call, kText, "");
-  lv_obj_set_size(r.call, lv_pct(100), lv_font_get_line_height(L.f.call));
+  // Call sign, and at its right how long the station has been in this state.
+  lv_obj_t* head = plain(col);
+  lv_obj_set_clickable(head, false);
+  lv_obj_set_size(head, lv_pct(100), lv_font_get_line_height(L.f.call));
+  lv_obj_set_flex_flow(head, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(head, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+  lv_obj_set_style_pad_column(head, L.pad, 0);
+  r.call = label(head, L.f.call, kText, "");
+  lv_obj_set_width(r.call, 1);  // grows into what the age leaves, never past it
+  lv_obj_set_flex_grow(r.call, 1);
   lv_label_set_long_mode(r.call, LV_LABEL_LONG_DOT);
+  // Portrait rows are too narrow for both: there the age leads the detail line.
+  if (!L.portrait) {
+    r.age = label(head, L.f.small, kMuted, "");
+    lv_obj_set_hidden(r.age, true);
+  }
   r.detail = label(col, L.f.small, kMuted, "");
   // Fixed height so every row lines up; portrait rows are tall enough for two lines.
   const int callH = lv_font_get_line_height(L.f.call);
@@ -678,11 +690,11 @@ const char* stateName(const Station& st) {
   return raw ? st.rawState.c_str() : sdm::stateLabel(st.state);
 }
 
-// "2 h", or "2 h+" when no change has been seen yet (only "at least").
+// "for 2 h", only once a change of state has been seen: before that the
+// age is just how long the monitor has been running, the same on every row.
 std::string stateAge(const Station& st, int64_t now) {
-  if (st.since < 0 || now < 0) return "";
-  const std::string age = sdm::formatAge(static_cast<uint32_t>(std::max<int64_t>(0, now - st.since)));
-  return st.sinceExact ? age : age + "+";
+  if (st.since < 0 || now < 0 || !st.sinceExact) return "";
+  return "for " + sdm::formatAge(static_cast<uint32_t>(std::max<int64_t>(0, now - st.since)));
 }
 
 std::string sinceText(const Station& st, int64_t now) {
@@ -906,10 +918,11 @@ void buildSettings() {
   lv_obj_set_style_pad_column(btns, L.pad + 2, 0);
   lv_obj_set_style_pad_row(btns, L.pad + 2, 0);
   // One full-width button per row: side by side, the labels clip. Wide: buttons grow to fill each row.
-  lv_obj_t* bs[4] = {textButton(btns, LV_SYMBOL_WIFI " Wi-Fi setup", L.f.body, onWifiSetup),
+  lv_obj_t* bs[5] = {textButton(btns, LV_SYMBOL_WIFI " Wi-Fi setup", L.f.body, onWifiSetup),
                      textButton(btns, LV_SYMBOL_LOOP " Rotate", L.f.body, onRotate),
                      textButton(btns, LV_SYMBOL_EDIT " Calibrate touch", L.f.body, onCalibrate),
-                     textButton(btns, LV_SYMBOL_SD_CARD " SD card", L.f.body, onSdCard)};
+                     textButton(btns, LV_SYMBOL_SD_CARD " SD card", L.f.body, onSdCard),
+                     textButton(btns, LV_SYMBOL_IMAGE " Preview screensaver", L.f.body, onPreviewSaver)};
   for (lv_obj_t* b : bs) lv_obj_set_width(b, lv_pct(100));
 
   S.settingsInfo = label(body, L.f.small, kText, "");
@@ -1485,14 +1498,16 @@ void update(const Model& m) {
     StationRow& r = S.rows[i];
     setBadge(r.badge, r.badgeLabel, st);
     const std::string age = stateAge(st, m.nowEpoch);
-    setText(r.badgeAge, age.c_str());
-    lv_obj_set_style_text_color(r.badgeAge, c(sdm::stateTextColor(st.state)), 0);
-    lv_obj_set_hidden(r.badgeAge, age.empty());
+    if (r.age) {
+      setText(r.age, age.c_str());
+      lv_obj_set_hidden(r.age, age.empty());
+    }
     lv_obj_set_hidden(r.strip, st.history.empty());
     lv_obj_invalidate(r.strip);
     setText(r.call, st.call.c_str());
     std::string sub = st.label;
     if (!st.detail.empty()) sub += sub.empty() ? st.detail : " - " + st.detail;
+    if (!r.age && !age.empty()) sub = sub.empty() ? age : age + " - " + sub;
     setText(r.detail, sub.c_str());
   }
 

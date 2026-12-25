@@ -60,7 +60,9 @@ It fades, but the station screen hardly changes, so the monitor works against it
   pixels.
 - **Screensaver** (`display.saver_*`): after 30 quiet minutes, a minute of
   animation, then the station screen again. The `bounce` style still shows
-  each station's state. Open setup screens hold it off.
+  each station's state. Open setup screens hold it off. **Settings → Preview
+  screensaver** shows it now (the next style in turn with `cycle`); tap to
+  close.
 - **In the dark:** turning the backlight off alone doesn't help, because the
   panel keeps driving the same image. So when the screen turns off, it first
   cycles full-screen colours with the backlight off (`display.refresh_minutes`),

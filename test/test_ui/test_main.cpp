@@ -464,8 +464,8 @@ void test_state_age_and_history() {
   m.stations[1].sinceClock = "12:27";
   ui::update(m);
   run(50);
-  assertShown("3 h+");
-  assertShown("2 h");
+  assertNotShown("for 3 h");  // only the monitor's uptime: not shown on the row
+  assertShown("for 2 h");
   tap("KD0JWD-5");  // no `since`: no age, still a strip
   assertShown("Last 24 hours");
   assertShown("24 h ago");
@@ -492,6 +492,18 @@ void test_state_age_and_history() {
   run(50);
   assertShown("14:32  20:32Z");
   ui::closeSaver();
+}
+
+void test_preview_screensaver_from_settings() {
+  ui::update(okModel());
+  ui::showSettings();
+  run(50);
+  tap("Preview screensaver");
+  run(50);
+  TEST_ASSERT_TRUE(ui::saverActive());
+  ui::closeSaver();
+  run(50);
+  TEST_ASSERT_FALSE(ui::saverActive());
 }
 
 int main() {
@@ -541,5 +553,6 @@ int main() {
   RUN_TEST(test_saver_every_kind_runs_in_every_layout_and_is_freed);
   RUN_TEST(test_top_bar_clocks_and_wifi_trouble);
   RUN_TEST(test_state_age_and_history);
+  RUN_TEST(test_preview_screensaver_from_settings);
   return UNITY_END();
 }
