@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "history.h"
 #include "ui.h"
 
 namespace {
@@ -19,6 +20,8 @@ bool fingerDown = false;
 
 int refreshes, rotates, scans, formats, sdReads;
 std::vector<std::string> connects, forgets;  // "ssid|password", "ssid"
+std::vector<int> previews;           // brightness previews
+std::vector<sdm::Tuning> tunes;      // saved from Display & timing
 
 void flush(lv_display_t* d, const lv_area_t*, uint8_t*) { lv_display_flush_ready(d); }
 
@@ -366,6 +369,183 @@ void test_station_detail_is_freed() {
   TEST_ASSERT_EQUAL(before, screens());
 }
 
+// Screensavers: none counts as a setup screen, the bouncing one keeps the
+// station states visible, and every one is freed when it closes.
+void test_saver_shows_states_and_closes() {
+  auto screens = [] { return disp->screen_cnt; };
+  const uint32_t before = screens();
+  ui::showSaver(ui::Saver::Bounce);
+  run(500);
+  TEST_ASSERT_TRUE(ui::saverActive());
+  TEST_ASSERT_FALSE(ui::interacting());
+  for (const char* t : {"WA0RC-B", "KD0JWD-5", "ON AIR", "DEGRADED", "OFF AIR"}) assertShown(t);
+  assertNotShown("Refresh");  // the station screen is gone
+  ui::Model stale = okModel();
+  stale.stale = true;
+  ui::update(stale);
+  run(50);
+  assertShown("NO DATA");
+  assertNotShown("ON AIR");
+  ui::closeSaver();
+  run(50);
+  TEST_ASSERT_FALSE(ui::saverActive());
+  TEST_ASSERT_FALSE(ui::interacting());
+  assertShown("Refresh");
+  TEST_ASSERT_EQUAL(before, screens());
+  ui::closeSaver();  // nothing open: no-op
+  TEST_ASSERT_FALSE(ui::interacting());
+}
+
+void test_saver_every_kind_runs_in_every_layout_and_is_freed() {
+  auto screens = [] { return disp->screen_cnt; };
+  const int sizes[][3] = {{320, 240, 1}, {240, 320, 0}, {480, 320, 1}, {320, 480, 0}, {480, 480, 0}};
+  for (const auto& sz : sizes) {
+    show(sz[0], sz[1], sz[2]);
+    const uint32_t before = screens();
+    for (ui::Saver k : {ui::Saver::Bounce, ui::Saver::Stars, ui::Saver::Mystify, ui::Saver::PanelRefresh}) {
+      ui::showSaver(k);
+      run(9000);  // bounces off edges, respawns stars, steps the refresh colours
+      TEST_ASSERT_TRUE(ui::saverActive());
+      TEST_ASSERT_EQUAL(before + 1, screens());
+      ui::showSaver(k);  // a second one replaces the first
+      run(50);
+      TEST_ASSERT_EQUAL(before + 1, screens());
+    }
+    ui::showSettings();  // any other screen ends the saver
+    run(50);
+    TEST_ASSERT_FALSE(ui::saverActive());
+    TEST_ASSERT_EQUAL(before, screens());
+    ui::showSaver(ui::Saver::Stars);
+    show(sz[0], sz[1], sz[2]);  // rotation while open
+    TEST_ASSERT_EQUAL(before, screens());
+  }
+}
+
+// Local and UTC time in the top bar; the network name only when it's in trouble.
+void test_top_bar_clocks_and_wifi_trouble() {
+  ui::Model m = okModel();
+  m.clock = "14:32";
+  m.clockUtc = "20:32";
+  ui::update(m);
+  run(50);
+  assertShown("14:32");
+  assertShown("20:32Z");
+  assertNotShown("Guest");  // under Settings instead
+  m.wifi = ui::WifiState::Disconnected;
+  ui::update(m);
+  run(50);
+  assertShown("Wi-Fi lost");
+  m.clock.clear();
+  m.clockUtc.clear();
+  ui::update(m);
+  run(50);
+  assertNotShown("Z");
+  show(240, 320, 0);  // portrait: both clocks still fit
+  ui::update(okModel());
+  m = okModel();
+  m.clock = "14:32";
+  m.clockUtc = "20:32";
+  ui::update(m);
+  run(50);
+  assertShown("20:32Z");
+  ui::showSettings();
+  run(50);
+  assertShown("Guest");
+}
+
+// How long each station has been in its state, and 24 h of history.
+void test_state_age_and_history() {
+  ui::Model m = okModel();
+  for (const char* t : {"h+", "24 h ago"}) assertNotShown(t);  // no clock, no history: nothing invented
+  const int64_t now = m.nowEpoch;
+  for (auto& st : m.stations) st.history.assign(sdm::kHistorySlots, sdm::historySlot(sdm::StationState::OnAir));
+  m.stations[0].since = now - 3 * 3600;  // unchanged since the monitor started
+  m.stations[0].sinceClock = "11:32";
+  m.stations[1].since = now - 125 * 60;  // changed 2 h ago
+  m.stations[1].sinceExact = true;
+  m.stations[1].sinceClock = "12:27";
+  ui::update(m);
+  run(50);
+  assertNotShown("for 3 h");  // only the monitor's uptime: not shown on the row
+  assertShown("for 2 h");
+  tap("KD0JWD-5");  // no `since`: no age, still a strip
+  assertShown("Last 24 hours");
+  assertShown("24 h ago");
+  tap(LV_SYMBOL_LEFT);
+  tap("KD0JWD");
+  assertShown("DEGRADED since 12:27 (2 h)");
+  assertShown("now");
+  tap(LV_SYMBOL_LEFT);
+  tap("WA0RC-B");
+  assertShown("for at least 3 h");
+  // Stale data: the history goes with the state.
+  m.stale = true;
+  ui::update(m);
+  run(50);
+  assertNotShown("24 h ago");
+  assertNotShown("at least");
+  tap(LV_SYMBOL_LEFT);
+  // The screensaver block shows both clocks.
+  m = okModel();
+  m.clock = "14:32";
+  m.clockUtc = "20:32";
+  ui::update(m);
+  ui::showSaver(ui::Saver::Bounce);
+  run(50);
+  assertShown("14:32  20:32Z");
+  ui::closeSaver();
+}
+
+void test_preview_screensaver_from_settings() {
+  ui::update(okModel());
+  ui::showSettings();
+  run(50);
+  tap("Preview screensaver");
+  run(50);
+  TEST_ASSERT_TRUE(ui::saverActive());
+  ui::closeSaver();
+  run(50);
+  TEST_ASSERT_FALSE(ui::saverActive());
+}
+
+void test_display_and_timing_saves_on_leaving() {
+  ui::update(okModel());  // brightness 200 = 78%
+  ui::showSettings();
+  run(50);
+  tap("Display & timing");
+  run(50);
+  assertShown("Brightness");
+  assertShown("78%");
+  assertShown("No data after");
+  tap(LV_SYMBOL_PLUS);  // the first row's: brightness
+  run(50);
+  assertShown("80%");
+  TEST_ASSERT_EQUAL(1, previews.size());
+  TEST_ASSERT_EQUAL(204, previews.back());
+  TEST_ASSERT_EQUAL(0, tunes.size());  // nothing saved until leaving
+  tap(LV_SYMBOL_LEFT);
+  run(50);
+  TEST_ASSERT_EQUAL(1, tunes.size());
+  TEST_ASSERT_EQUAL(204, tunes.back().brightness);
+  assertShown("Display & timing");  // back on Settings
+  // Opened and closed without a change: nothing saved.
+  tap("Display & timing");
+  run(50);
+  tap(LV_SYMBOL_LEFT);
+  run(50);
+  TEST_ASSERT_EQUAL(1, tunes.size());
+  // Every layout builds it, and it is freed on leaving.
+  for (auto [w, h] : {std::pair{240, 320}, std::pair{480, 320}, std::pair{480, 480}}) {
+    show(w, h, 1);
+    ui::showTuning();
+    run(50);
+    assertShown("Dark refresh");
+    ui::showMain();
+    run(50);
+  }
+  show(320, 240, 1);
+}
+
 int main() {
   lv_init();
   lv_tick_set_cb([]() -> uint32_t { return nowMs; });
@@ -385,6 +565,8 @@ int main() {
   cb.wifiForget = [](const std::string& s) { forgets.push_back(s); };
   cb.sdRefresh = [] { ++sdReads; };
   cb.sdFormat = [] { ++formats; };
+  cb.brightnessPreview = [](int v) { previews.push_back(v); };
+  cb.tuned = [](const sdm::Tuning& t) { tunes.push_back(t); };
   ui::init(320, 240, 240, 320, 1, cb);
 
   UNITY_BEGIN();
@@ -409,5 +591,11 @@ int main() {
   RUN_TEST(test_station_not_openable_while_stale);
   RUN_TEST(test_station_leaving_feed_closes_detail);
   RUN_TEST(test_station_detail_is_freed);
+  RUN_TEST(test_saver_shows_states_and_closes);
+  RUN_TEST(test_saver_every_kind_runs_in_every_layout_and_is_freed);
+  RUN_TEST(test_top_bar_clocks_and_wifi_trouble);
+  RUN_TEST(test_state_age_and_history);
+  RUN_TEST(test_preview_screensaver_from_settings);
+  RUN_TEST(test_display_and_timing_saves_on_leaving);
   return UNITY_END();
 }

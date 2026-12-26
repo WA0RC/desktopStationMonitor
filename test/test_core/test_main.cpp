@@ -12,10 +12,13 @@
 #include "ca_bundle.h"
 #include "cert_bundle.h"
 #include "feed.h"
+#include "history.h"
 #include "idle_timer.h"
 #include "poller.h"
 #include "schedule.h"
+#include "screen_care.h"
 #include "station_state.h"
+#include "tuning.h"
 #include "status.h"
 #include "tap_filter.h"
 #include "touch_cal.h"
@@ -632,6 +635,311 @@ void test_idle_timer() {
   TEST_ASSERT_FALSE(t.active(0xFFFFFF00u + k));
 }
 
+// ---- screen care -------------------------------------------------------------
+
+void test_screen_care_saver_cycle() {
+  ScreenCare c;
+  c.configure({30 * 60000u, 60000u, 15 * 60000u});
+  TEST_ASSERT_EQUAL(CareMode::Normal, c.update(0, true, true));
+  TEST_ASSERT_EQUAL(CareMode::Normal, c.update(30 * 60000u - 1, true, true));
+  TEST_ASSERT_EQUAL(CareMode::Saver, c.update(30 * 60000u, true, true));
+  TEST_ASSERT_EQUAL(CareMode::Saver, c.update(31 * 60000u - 1, true, true));
+  TEST_ASSERT_EQUAL(CareMode::Normal, c.update(31 * 60000u, true, true));  // ran its minute
+  // The next one waits a full quiet period from there.
+  TEST_ASSERT_EQUAL(CareMode::Normal, c.update(61 * 60000u - 1, true, true));
+  TEST_ASSERT_EQUAL(CareMode::Saver, c.update(61 * 60000u, true, true));
+  // A touch ends it at once and restarts the countdown.
+  c.touched(61 * 60000u + 500);
+  TEST_ASSERT_EQUAL(CareMode::Normal, c.mode());
+  TEST_ASSERT_EQUAL(CareMode::Normal, c.update(91 * 60000u, true, true));
+  TEST_ASSERT_EQUAL(CareMode::Saver, c.update(91 * 60000u + 500, true, true));
+}
+
+void test_screen_care_setup_screens_and_touches_delay_saver() {
+  ScreenCare c;
+  c.configure({5 * 60000u, 60000u, 0});
+  c.update(0, true, true);
+  c.touched(4 * 60000u);
+  TEST_ASSERT_EQUAL(CareMode::Normal, c.update(5 * 60000u, true, true));
+  // Settings open for a long time: no saver, and the countdown starts again
+  // when it closes.
+  TEST_ASSERT_EQUAL(CareMode::Normal, c.update(20 * 60000u, true, false));
+  TEST_ASSERT_EQUAL(CareMode::Normal, c.update(25 * 60000u - 1, true, true));
+  TEST_ASSERT_EQUAL(CareMode::Saver, c.update(25 * 60000u, true, true));
+  // A setup screen opened over the saver (e.g. Wi-Fi setup) ends it.
+  TEST_ASSERT_EQUAL(CareMode::Normal, c.update(25 * 60000u + 1, true, false));
+  // Off.
+  c.configure({0, 60000u, 0});
+  TEST_ASSERT_EQUAL(CareMode::Normal, c.update(1000 * 60000u, true, true));
+}
+
+void test_screen_care_dark_refresh_then_sleep() {
+  ScreenCare c;
+  c.configure({30 * 60000u, 60000u, 15 * 60000u});
+  c.update(0, true, true);
+  TEST_ASSERT_EQUAL(CareMode::Refresh, c.update(1000, false, true));
+  TEST_ASSERT_EQUAL(CareMode::Refresh, c.update(1000 + 15 * 60000u - 1, false, true));
+  TEST_ASSERT_EQUAL(CareMode::Asleep, c.update(1000 + 15 * 60000u, false, true));
+  TEST_ASSERT_EQUAL(CareMode::Asleep, c.update(0x90000000u, false, true));  // all night, across a wrap
+  c.touched(0x90000001u);  // the touch lights the screen through `lit`
+  TEST_ASSERT_EQUAL(CareMode::Asleep, c.mode());
+  TEST_ASSERT_EQUAL(CareMode::Normal, c.update(0x90000002u, true, true));
+  // Woken mid-refresh: back to normal; dark again: a fresh refresh.
+  TEST_ASSERT_EQUAL(CareMode::Refresh, c.update(0x90001000u, false, true));
+  TEST_ASSERT_EQUAL(CareMode::Normal, c.update(0x90002000u, true, true));
+  TEST_ASSERT_EQUAL(CareMode::Refresh, c.update(0x90003000u, false, true));
+  // The schedule ends during a saver.
+  ScreenCare s;
+  s.configure({60000u, 60000u, 15 * 60000u});
+  TEST_ASSERT_EQUAL(CareMode::Saver, s.update(60000u, true, true));
+  TEST_ASSERT_EQUAL(CareMode::Refresh, s.update(70000u, false, true));
+  // No refresh configured: straight to sleep.
+  ScreenCare n;
+  n.configure({0, 60000u, 0});
+  n.update(0, true, true);
+  TEST_ASSERT_EQUAL(CareMode::Asleep, n.update(1, false, true));
+  // The quiet countdown restarts on waking, so no saver right after.
+  ScreenCare w;
+  w.configure({60000u, 10000u, 0});
+  w.update(0, false, true);
+  TEST_ASSERT_EQUAL(CareMode::Normal, w.update(500000u, true, true));
+  TEST_ASSERT_EQUAL(CareMode::Normal, w.update(559999u, true, true));
+  TEST_ASSERT_EQUAL(CareMode::Saver, w.update(560000u, true, true));
+}
+
+void test_care_shift_orbit() {
+  bool seen[5][5] = {};
+  int px, py;
+  careShift(kCareShiftSteps - 1, px, py);
+  for (uint32_t i = 0; i < 2 * kCareShiftSteps; ++i) {
+    int dx, dy;
+    careShift(i, dx, dy);
+    TEST_ASSERT_TRUE(dx >= -2 && dx <= 2 && dy >= -2 && dy <= 2);
+    TEST_ASSERT_EQUAL_MESSAGE(1, std::abs(dx - px) + std::abs(dy - py), "one pixel per step");
+    seen[dy + 2][dx + 2] = true;
+    px = dx;
+    py = dy;
+  }
+  for (auto& row : seen)
+    for (bool b : row) TEST_ASSERT_TRUE(b);
+  careShift(0xFFFFFFFFu, px, py);  // the step counter wrapping is harmless
+}
+
+void test_config_screen_care() {
+  Config c;
+  TEST_ASSERT_EQUAL(30, c.display.saverMinutes);
+  TEST_ASSERT_EQUAL_STRING("cycle", c.display.saverStyle.c_str());
+  std::vector<ConfigError> errs;
+  const char* j = "{\"display\":{\"saver_minutes\":15,\"saver_seconds\":90,\"saver_style\":\"stars\","
+                  "\"refresh_minutes\":0}}";
+  TEST_ASSERT_TRUE(parseConfig(j, strlen(j), c, errs));
+  TEST_ASSERT_EQUAL(0, errs.size());
+  TEST_ASSERT_EQUAL(15, c.display.saverMinutes);
+  TEST_ASSERT_EQUAL(90, c.display.saverSeconds);
+  TEST_ASSERT_EQUAL_STRING("stars", c.display.saverStyle.c_str());
+  TEST_ASSERT_EQUAL(0, c.display.refreshMinutes);
+  const std::string s = serializeConfig(c);
+  Config d;
+  TEST_ASSERT_TRUE(parseConfig(s.c_str(), s.size(), d, errs));
+  TEST_ASSERT_EQUAL(0, errs.size());
+  TEST_ASSERT_EQUAL(15, d.display.saverMinutes);
+  TEST_ASSERT_EQUAL_STRING("stars", d.display.saverStyle.c_str());
+  TEST_ASSERT_EQUAL(0, d.display.refreshMinutes);
+
+  const char* bad = "{\"display\":{\"saver_minutes\":2,\"saver_seconds\":5,\"saver_style\":\"pipes\","
+                    "\"refresh_minutes\":500}}";
+  Config b;
+  TEST_ASSERT_TRUE(parseConfig(bad, strlen(bad), b, errs));
+  TEST_ASSERT_EQUAL(4, errs.size());
+  TEST_ASSERT_EQUAL(30, b.display.saverMinutes);
+  TEST_ASSERT_EQUAL(60, b.display.saverSeconds);
+  TEST_ASSERT_EQUAL_STRING("cycle", b.display.saverStyle.c_str());
+  TEST_ASSERT_EQUAL(15, b.display.refreshMinutes);
+  errs.clear();
+  const char* off = "{\"display\":{\"saver_minutes\":0}}";
+  TEST_ASSERT_TRUE(parseConfig(off, strlen(off), b, errs));
+  TEST_ASSERT_EQUAL(0, errs.size());
+  TEST_ASSERT_EQUAL(0, b.display.saverMinutes);
+
+  TEST_ASSERT_EQUAL(0, saverStyleIndex("cycle", 0));
+  TEST_ASSERT_EQUAL(1, saverStyleIndex("cycle", 1));
+  TEST_ASSERT_EQUAL(2, saverStyleIndex("cycle", 2));
+  TEST_ASSERT_EQUAL(0, saverStyleIndex("cycle", 3));
+  TEST_ASSERT_EQUAL(2, saverStyleIndex("mystify", 7));
+  TEST_ASSERT_EQUAL(-1, saverStyleIndex("pipes", 0));
+}
+
+// ---- station history ----------------------------------------------------------
+
+namespace {
+constexpr int64_t kT0 = 1797724800;  // 2026-12-20 00:00 UTC, a slot boundary
+constexpr int64_t kSlot = kHistorySlotSec;
+const uint8_t kOn = historySlot(StationState::OnAir);
+const uint8_t kOff = historySlot(StationState::OffAir);
+const uint8_t kDeg = historySlot(StationState::Degraded);
+}  // namespace
+
+void test_history_records_and_fills_short_gaps() {
+  StationHistory h;
+  uint8_t s[kHistorySlots];
+  TEST_ASSERT_FALSE(h.slots("A", kT0, s));
+  TEST_ASSERT_EQUAL(-1, h.since("A").at);
+  // Every minute for an hour: on air.
+  for (int m = 0; m < 60; ++m) h.record("A", StationState::OnAir, kT0 + m * 60, 600);
+  TEST_ASSERT_TRUE(h.slots("A", kT0 + 59 * 60, s));
+  for (int i = 0; i < kHistorySlots - 12; ++i) TEST_ASSERT_EQUAL(0, s[i]);  // before the first reading
+  for (int i = kHistorySlots - 12; i < kHistorySlots; ++i) TEST_ASSERT_EQUAL(kOn, s[i]);
+  // A 9-minute gap (allowed 10) is bridged with the previous state ...
+  h.record("A", StationState::OnAir, kT0 + 69 * 60, 600);
+  h.slots("A", kT0 + 69 * 60, s);
+  TEST_ASSERT_EQUAL(kOn, s[kHistorySlots - 2]);
+  TEST_ASSERT_EQUAL(kOn, s[kHistorySlots - 1]);
+  // ... a 30-minute one is not: no data in between.
+  h.record("A", StationState::OnAir, kT0 + 99 * 60, 600);
+  h.slots("A", kT0 + 99 * 60, s);
+  TEST_ASSERT_EQUAL(kOn, s[kHistorySlots - 1]);
+  for (int i = kHistorySlots - 6; i < kHistorySlots - 1; ++i) TEST_ASSERT_EQUAL(0, s[i]);
+  TEST_ASSERT_EQUAL(kOn, s[kHistorySlots - 7]);
+  // Asked later without new readings: the recent slots are empty.
+  h.slots("A", kT0 + 99 * 60 + 3 * kSlot, s);
+  TEST_ASSERT_EQUAL(kOn, s[kHistorySlots - 4]);
+  for (int i = kHistorySlots - 3; i < kHistorySlots; ++i) TEST_ASSERT_EQUAL(0, s[i]);
+}
+
+void test_history_brief_outage_wins_its_slot() {
+  StationHistory h;
+  uint8_t s[kHistorySlots];
+  h.record("A", StationState::OnAir, kT0, 600);
+  h.record("A", StationState::OffAir, kT0 + 60, 600);
+  h.record("A", StationState::OnAir, kT0 + 120, 600);
+  h.record("A", StationState::Degraded, kT0 + kSlot, 600);
+  h.record("A", StationState::OnAir, kT0 + kSlot + 60, 600);
+  h.slots("A", kT0 + kSlot + 60, s);
+  TEST_ASSERT_EQUAL(kOff, s[kHistorySlots - 2]);
+  TEST_ASSERT_EQUAL(kDeg, s[kHistorySlots - 1]);
+  TEST_ASSERT_EQUAL(kOff, worseSlot(kOff, kDeg));
+  TEST_ASSERT_EQUAL(kOn, worseSlot(0, kOn));
+  TEST_ASSERT_EQUAL(kOn, worseSlot(kOn, 0));
+}
+
+void test_history_window_rolls_and_stations_are_separate() {
+  StationHistory h;
+  uint8_t s[kHistorySlots];
+  h.record("A", StationState::OffAir, kT0, 600);
+  h.record("B", StationState::OnAir, kT0, 600);
+  h.slots("A", kT0, s);
+  TEST_ASSERT_EQUAL(kOff, s[kHistorySlots - 1]);
+  h.slots("B", kT0, s);
+  TEST_ASSERT_EQUAL(kOn, s[kHistorySlots - 1]);
+  // Still in the window 23 h 55 min later, gone after 24 h.
+  h.slots("A", kT0 + (kHistorySlots - 1) * kSlot, s);
+  TEST_ASSERT_EQUAL(kOff, s[0]);
+  h.slots("A", kT0 + kHistorySlots * kSlot, s);
+  for (int i = 0; i < kHistorySlots; ++i) TEST_ASSERT_EQUAL(0, s[i]);
+  // Back after two days off (no bridging): only the new reading, no stale ring contents.
+  h.record("A", StationState::OnAir, kT0 + 2 * 86400, 86400 * 3);
+  h.slots("A", kT0 + 2 * 86400, s);
+  TEST_ASSERT_EQUAL(kOn, s[kHistorySlots - 1]);
+  for (int i = 0; i < kHistorySlots - 1; ++i) TEST_ASSERT_EQUAL(kOff, s[i]);  // bridged: maxGap allowed it
+  StationHistory g;
+  g.record("A", StationState::OffAir, kT0, 600);
+  g.record("A", StationState::OnAir, kT0 + 2 * 86400, 600);
+  g.slots("A", kT0 + 2 * 86400, s);
+  for (int i = 0; i < kHistorySlots - 1; ++i) TEST_ASSERT_EQUAL(0, s[i]);
+  TEST_ASSERT_EQUAL(kOn, s[kHistorySlots - 1]);
+  // Clock stepping back a little: merged, never crashes; far back: ignored.
+  g.record("A", StationState::OffAir, kT0 + 2 * 86400 - kSlot, 600);
+  g.record("A", StationState::OffAir, kT0, 600);
+  g.slots("A", kT0 + 2 * 86400, s);
+  TEST_ASSERT_EQUAL(kOff, s[kHistorySlots - 2]);
+  // Bounded number of stations.
+  StationHistory many;
+  for (size_t i = 0; i < kHistoryMaxStations + 5; ++i)
+    many.record("S" + std::to_string(i), StationState::OnAir, kT0, 600);
+  TEST_ASSERT_TRUE(many.slots("S0", kT0, s));
+  TEST_ASSERT_FALSE(many.slots("S" + std::to_string(kHistoryMaxStations), kT0, s));
+}
+
+void test_history_since() {
+  StationHistory h;
+  h.record("A", StationState::OnAir, kT0, 600);
+  h.record("A", StationState::OnAir, kT0 + 60, 600);
+  TEST_ASSERT_EQUAL(kT0, h.since("A").at);
+  TEST_ASSERT_FALSE(h.since("A").exact);  // only "at least since" the first reading
+  h.record("A", StationState::OffAir, kT0 + 120, 600);
+  h.record("A", StationState::OffAir, kT0 + 180, 600);
+  TEST_ASSERT_EQUAL(kT0 + 120, h.since("A").at);
+  TEST_ASSERT_TRUE(h.since("A").exact);
+  h.record("A", StationState::OnAir, kT0 + 240, 600);
+  TEST_ASSERT_EQUAL(kT0 + 240, h.since("A").at);
+  h.record("A", StationState::OnAir, -1, 600);  // no clock: ignored
+  TEST_ASSERT_EQUAL(kT0 + 240, h.since("A").at);
+}
+
+void test_tuning_roundtrip_and_text() {
+  sdm::Config c;
+  c.display.saverStyle = "stars";
+  c.schedule.enabled = false;
+  sdm::Tuning t = sdm::tuningFrom(c);
+  TEST_ASSERT_EQUAL(2, t.saverStyle);
+  TEST_ASSERT_EQUAL(0, t.scheduleOn);
+  sdm::Config d;
+  sdm::applyTuning(d, t);
+  TEST_ASSERT_EQUAL_STRING("stars", d.display.saverStyle.c_str());
+  TEST_ASSERT_FALSE(d.schedule.enabled);
+  TEST_ASSERT_TRUE(sdm::tuningFrom(d) == t);
+  // Every choice is valid in the file.
+  for (size_t r = 0; r < sdm::kTuneRowCount; ++r)
+    for (size_t i = 0; i < sdm::kTuneRows[r].n; ++i) {
+      sdm::Tuning x;
+      x.pollSeconds = 30;  // so every "no data after" choice is allowed
+      x.*sdm::kTuneRows[r].field = sdm::kTuneRows[r].opts[i];
+      sdm::Config y;
+      sdm::applyTuning(y, x);
+      std::vector<sdm::ConfigError> errs;
+      const std::string json = sdm::serializeConfig(y);
+      sdm::Config z;
+      TEST_ASSERT_TRUE(sdm::parseConfig(json.c_str(), json.size(), z, errs));
+      TEST_ASSERT_EQUAL_MESSAGE(0, errs.size(), sdm::kTuneRows[r].name);
+    }
+  TEST_ASSERT_EQUAL_STRING("78%", sdm::tuneText(sdm::kTuneRows[0], 200).c_str());
+  TEST_ASSERT_EQUAL_STRING("Always lit", sdm::tuneText(sdm::kTuneRows[1], 0).c_str());
+  TEST_ASSERT_EQUAL_STRING("Off", sdm::tuneText(sdm::kTuneRows[2], 0).c_str());
+  TEST_ASSERT_EQUAL_STRING("4 h", sdm::tuneText(sdm::kTuneRows[2], 240).c_str());
+  TEST_ASSERT_EQUAL_STRING("30 s", sdm::tuneText(sdm::kTuneRows[3], 30).c_str());
+  TEST_ASSERT_EQUAL_STRING("2 min", sdm::tuneText(sdm::kTuneRows[3], 120).c_str());
+  TEST_ASSERT_EQUAL_STRING("Mystify", sdm::tuneText(sdm::kTuneRows[4], 3).c_str());
+}
+
+void test_tuning_steps() {
+  sdm::Tuning t;  // brightness 200 is not a choice: steps to the nearest
+  TEST_ASSERT_TRUE(sdm::tuneStep(t, 0, 1));
+  TEST_ASSERT_EQUAL(204, t.brightness);
+  t.brightness = 200;
+  TEST_ASSERT_TRUE(sdm::tuneStep(t, 0, -1));
+  TEST_ASSERT_EQUAL(179, t.brightness);
+  t.brightness = 255;
+  TEST_ASSERT_FALSE(sdm::tuneStep(t, 0, 1));  // numbers stop at the ends
+  TEST_ASSERT_TRUE(sdm::tuneStep(t, 1, 1));   // on/off wraps
+  TEST_ASSERT_EQUAL(0, t.scheduleOn);
+  t.saverStyle = 3;
+  TEST_ASSERT_TRUE(sdm::tuneStep(t, 4, 1));
+  TEST_ASSERT_EQUAL(0, t.saverStyle);
+  // "No data after" stays at least twice the fetch interval.
+  t.pollSeconds = 60;
+  t.staleSeconds = 120;
+  TEST_ASSERT_FALSE(sdm::tuneStep(t, 7, -1));
+  TEST_ASSERT_TRUE(sdm::tuneStep(t, 6, 1));  // poll 2 min: stale goes to 5 min
+  TEST_ASSERT_EQUAL(120, t.pollSeconds);
+  TEST_ASSERT_EQUAL(300, t.staleSeconds);
+  TEST_ASSERT_FALSE(sdm::tuneStep(t, 7, -1));
+  t.pollSeconds = 1800;
+  TEST_ASSERT_TRUE(sdm::tuneStep(t, 6, 1));
+  TEST_ASSERT_EQUAL(3600, t.pollSeconds);
+  TEST_ASSERT_EQUAL(7200, t.staleSeconds);
+  TEST_ASSERT_FALSE(sdm::tuneStep(t, 99, 1));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_feed_live_sample);
@@ -671,9 +979,20 @@ int main() {
   RUN_TEST(test_config_wrong_types_keep_defaults);
   RUN_TEST(test_every_state_has_its_own_label_and_color);
   RUN_TEST(test_idle_timer);
+  RUN_TEST(test_screen_care_saver_cycle);
+  RUN_TEST(test_screen_care_setup_screens_and_touches_delay_saver);
+  RUN_TEST(test_screen_care_dark_refresh_then_sleep);
+  RUN_TEST(test_care_shift_orbit);
+  RUN_TEST(test_config_screen_care);
+  RUN_TEST(test_history_records_and_fills_short_gaps);
+  RUN_TEST(test_history_brief_outage_wins_its_slot);
+  RUN_TEST(test_history_window_rolls_and_stations_are_separate);
+  RUN_TEST(test_history_since);
   RUN_TEST(test_config_defaults_roundtrip);
   RUN_TEST(test_config_full_and_errors);
   RUN_TEST(test_config_bad_json_keeps_cfg);
   RUN_TEST(test_wifi_upsert_forget);
+  RUN_TEST(test_tuning_roundtrip_and_text);
+  RUN_TEST(test_tuning_steps);
   return UNITY_END();
 }

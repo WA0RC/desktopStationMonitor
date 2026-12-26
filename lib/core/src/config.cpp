@@ -40,6 +40,15 @@ void readString(JsonVariantConst v, const char* field, std::string& out, bool al
 
 }  // namespace
 
+const char* const kSaverStyles[3] = {"bounce", "stars", "mystify"};
+
+int saverStyleIndex(const std::string& style, uint32_t n) {
+  if (style == "cycle") return static_cast<int>(n % 3);
+  for (int i = 0; i < 3; ++i)
+    if (style == kSaverStyles[i]) return i;
+  return -1;
+}
+
 bool parseConfig(const char* json, size_t len, Config& cfg, std::vector<ConfigError>& errors) {
   JsonDocument doc;
   DeserializationError e = deserializeJson(doc, json, len);
@@ -123,6 +132,16 @@ bool parseConfig(const char* json, size_t len, Config& cfg, std::vector<ConfigEr
     readInt(disp["brightness"], "display.brightness", 1, 255, c.display.brightness, errors);
     readBool(disp["invert"], "display.invert", c.display.invert, errors);
     readBool(disp["bgr"], "display.bgr", c.display.bgr, errors);
+    int saver = c.display.saverMinutes;
+    readInt(disp["saver_minutes"], "display.saver_minutes", 0, 240, saver, errors);
+    if (saver > 0 && saver < 5) err(errors, "display.saver_minutes", "must be 0 (off) or 5..240");
+    else c.display.saverMinutes = saver;
+    readInt(disp["saver_seconds"], "display.saver_seconds", 10, 600, c.display.saverSeconds, errors);
+    std::string style = c.display.saverStyle;
+    readString(disp["saver_style"], "display.saver_style", style, false, errors);
+    if (style == "cycle" || saverStyleIndex(style, 0) >= 0) c.display.saverStyle = style;
+    else err(errors, "display.saver_style", "must be cycle, bounce, stars or mystify");
+    readInt(disp["refresh_minutes"], "display.refresh_minutes", 0, 120, c.display.refreshMinutes, errors);
   }
 
   JsonVariantConst t = doc["touch"];
@@ -195,6 +214,10 @@ std::string serializeConfig(const Config& c) {
   d["brightness"] = c.display.brightness;
   d["invert"] = c.display.invert;
   d["bgr"] = c.display.bgr;
+  d["saver_minutes"] = c.display.saverMinutes;
+  d["saver_seconds"] = c.display.saverSeconds;
+  d["saver_style"] = c.display.saverStyle;
+  d["refresh_minutes"] = c.display.refreshMinutes;
   if (c.touch.valid) {
     JsonObject t = doc["touch"].to<JsonObject>();
     t["a"] = c.touch.a; t["b"] = c.touch.b; t["c"] = c.touch.c;

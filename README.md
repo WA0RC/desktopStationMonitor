@@ -79,14 +79,28 @@ in CI but haven't been run on a real board; see
   firmware updates go over USB or as `/wa0rc/firmware.bin` on the card.
 - **On-screen Wi-Fi setup:** scan, pick, type the password on the touch
   keyboard, test, save. Several networks in priority order.
-- **Station details:** tap a station to see its full status, the data's age and a
-  QR code for its public status page.
+- **Display & timing on screen:** brightness, schedule on/off, screensaver
+  timing and style, the dark refresh, fetch interval and when data counts as
+  stale, with − / + buttons under Settings. No SD card or computer needed.
+- **Local and UTC time** side by side in the top bar.
+- **How long and how it went:** once the monitor has seen a station change
+  state, its row shows how long it has been in the new state (`for 3 h`).
+  Until then it shows nothing, since the only age it knows is its own uptime.
+  A strip along the bottom of its row shows the last 24 hours
+  (green on air, amber degraded, red off air, blue maintenance, dark = no
+  data), oldest on the left. Even a 5-minute outage shows. The monitor keeps
+  this itself from its fetches, in memory: a restart starts it over.
+- **Station details:** tap a station to see its full status, since when it has
+  been in that state, a larger 24-hour strip, the data's age and a QR code for
+  its public status page.
 - **Four orientations**, cycled with the ⟳ button; the layout adapts to
   portrait and landscape.
 - **Screen schedule:** backlight on 07:00–18:00 Mon–Fri (configurable,
   DST-aware), no touch needed. At other times it turns off after 15 minutes
-  without a touch, and a touch turns it back on. The layout shifts a few
-  pixels every hour against image retention.
+  without a touch, and a touch turns it back on.
+- **Image-retention care:** the layout drifts a pixel at a time, a
+  screensaver runs for a minute every 30 quiet minutes (tap to dismiss), and
+  outside the schedule the panel exercises its pixels in the dark, then sleeps.
 - Certificate-checked HTTPS, with a fallback clock source when NTP is blocked.
 
 ## Docs

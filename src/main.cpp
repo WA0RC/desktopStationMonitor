@@ -17,9 +17,11 @@
 #include "feed.h"
 #include "fetcher.h"
 #include "fw_update.h"
+#include "history.h"
 #include "idle_timer.h"
 #include "poller.h"
 #include "schedule.h"
+#include "screen_care.h"
 #include "sd_status.h"
 #include "status.h"
 #include "tap_filter.h"
@@ -33,7 +35,7 @@ namespace {
 constexpr const char* kUserAgent = "wa0rc-desk-monitor/" FW_VERSION;
 constexpr const char* kTimeProbeUrl = "http://wa0rc.org/";
 constexpr uint32_t kNtpGraceMs = 15000;
-constexpr uint32_t kShiftEveryMs = 3600000;
+constexpr uint32_t kShiftEveryMs = 2 * 60 * 1000;  // one pixel; a full orbit in ~1.5 h
 constexpr uint32_t kAutoSetupAfterMs = 120000;
 constexpr uint32_t kSetupIdleMs = 180000;  // setup screens fall back to the main screen
 constexpr int kBufPixels = 480 * 10;  // same RAM cost on every board; 10 lines of the widest screen
@@ -47,6 +49,7 @@ store::Source cfgSource = store::Source::Defaults;
 sdm::Poller poller;
 Inflight inflight = Inflight::None;
 sdm::Feed feed;
+sdm::StationHistory history;
 bool haveData = false;
 uint32_t lastOkMs = 0;
 int64_t lastOkEpoch = -1;
@@ -60,8 +63,13 @@ bool autoSetupShown = false;
 
 bool backlightOn = true;
 sdm::IdleTimer idle;
+sdm::ScreenCare care;
+sdm::CareMode careMode = sdm::CareMode::Normal;
+uint32_t saversShown = 0;  // picks the next style for saver_style "cycle"
+bool wakePending = false;   // a touch on the dark screen: wake from loop()
+bool closeSaverPending = false;  // a touch on the saver: close it from loop()
 uint32_t lastShiftMs = 0;
-int shiftIdx = 0;
+uint32_t shiftStep = 0;
 uint32_t lastUiMs = 0;
 
 sdm::SdStatus sdStatus;
@@ -130,6 +138,30 @@ bool scheduleSaysOn() {
   return cfg.schedule.isOn(wday, minute);
 }
 
+void configureCare() {
+  sdm::CareTiming t;
+  t.saverEveryMs = static_cast<uint32_t>(cfg.display.saverMinutes) * 60000;
+  t.saverMs = static_cast<uint32_t>(cfg.display.saverSeconds) * 1000;
+  t.refreshMs = static_cast<uint32_t>(cfg.display.refreshMinutes) * 60000;
+  care.configure(t);
+}
+
+const char* careModeName(sdm::CareMode m) {
+  switch (m) {
+    case sdm::CareMode::Normal: return "normal";
+    case sdm::CareMode::Saver: return "screensaver";
+    case sdm::CareMode::Refresh: return "panel refresh";
+    default: return "panel asleep";
+  }
+}
+
+// The configured style, or the next one in turn for "cycle".
+void showNextSaver() {
+  static const ui::Saver kinds[3] = {ui::Saver::Bounce, ui::Saver::Stars, ui::Saver::Mystify};
+  ui::showSaver(kinds[sdm::saverStyleIndex(cfg.display.saverStyle, saversShown++)]);
+}
+
+// Not from inside an LVGL callback: it may load screens and redraw at once.
 void applyBacklight() {
   // Outside the schedule the screen only goes dark once it has been idle for a
   // while. Setup screens count as activity; so does booting.
@@ -138,6 +170,35 @@ void applyBacklight() {
   const bool on = idle.active(now) || scheduleSaysOn();
   if (on != backlightOn) Serial.printf("backlight %s\n", on ? "on" : "off");
   if (!on && backlightOn) ui::cancelSdModal();  // never leave the erase dialog open in the dark
+
+  const sdm::CareMode was = careMode;
+  careMode = care.update(now, on, !ui::interacting());
+  if (careMode != was) {
+    Serial.printf("screen: %s\n", careModeName(careMode));
+    if (was == sdm::CareMode::Asleep) board::setPanelSleep(false);
+    switch (careMode) {
+      case sdm::CareMode::Normal:
+        ui::closeSaver();
+        break;
+      case sdm::CareMode::Saver:
+        showNextSaver();
+        break;
+      case sdm::CareMode::Refresh:
+        ui::showSaver(ui::Saver::PanelRefresh);
+        break;
+      case sdm::CareMode::Asleep:
+        ui::closeSaver();
+        lv_refr_now(disp);  // leave the station screen in the panel's memory
+        board::setPanelSleep(true);
+        break;
+    }
+  }
+  if (on && !backlightOn) {
+    // Light up only once the panel shows the current screen, not what it
+    // held while dark (a refresh colour, an old clock).
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(disp);
+  }
   backlightOn = on;
   board::setBacklight(on ? static_cast<uint8_t>(cfg.display.brightness) : 0);
 }
@@ -147,7 +208,10 @@ void touchCb(lv_indev_t*, lv_indev_data_t* data) {
   const bool down = board::touchRaw(rx, ry);
   data->state = LV_INDEV_STATE_RELEASED;
   data->point = lastPoint;
-  if (down) idle.touch(millis());
+  if (down) {
+    idle.touch(millis());
+    care.touched(millis());
+  }
 
   if (ui::calibrating()) {
     const uint32_t now = millis();
@@ -162,12 +226,13 @@ void touchCb(lv_indev_t*, lv_indev_data_t* data) {
     return;
   }
   calTaps.reset();
-  if (!backlightOn) {
-    // Screen off: the touch only lights it; never pass it through (it could
-    // press a hidden button).
+  if (!backlightOn || ui::saverActive()) {
+    // Screen off or screensaver: the touch only brings back the station
+    // screen; never pass it through (it could press a hidden button).
     if (down) {
       swallowTouch = true;
-      applyBacklight();
+      if (backlightOn) closeSaverPending = true;
+      else wakePending = true;
     }
     return;
   }
@@ -200,15 +265,18 @@ std::string scheduleText() {
   return days + " " + sdm::formatHhMm(s.onMinute) + "-" + sdm::formatHhMm(s.offMinute);
 }
 
-std::string localClock(int64_t epoch, bool seconds) {
+std::string formatClock(int64_t epoch, bool seconds, bool utc) {
   if (epoch < sdm::kClockValidAfter) return "";
   time_t t = static_cast<time_t>(epoch);
   struct tm tm {};
-  localtime_r(&t, &tm);
+  if (utc) gmtime_r(&t, &tm);
+  else localtime_r(&t, &tm);
   char b[16];
   strftime(b, sizeof b, seconds ? "%H:%M:%S" : "%H:%M", &tm);
   return b;
 }
+
+std::string localClock(int64_t epoch, bool seconds) { return formatClock(epoch, seconds, false); }
 
 void pushModel() {
   const uint32_t now = millis();
@@ -220,9 +288,20 @@ void pushModel() {
   m.rssi = wifimgr::rssi();
   m.haveData = haveData;
   const uint32_t sinceOk = haveData ? (now - lastOkMs) / 1000 : 0;
+  m.tuning = sdm::tuningFrom(cfg);
   m.stale = sdm::isStale(haveData, sinceOk, clockValid(), time(nullptr), feed.generatedAt, cfg.staleSeconds);
-  for (const auto& s : feed.stations) 
+  const int64_t nowEpoch = clockValid() ? static_cast<int64_t>(time(nullptr)) : -1;
+  uint8_t slots[sdm::kHistorySlots];
+  for (const auto& s : feed.stations) {
     m.stations.push_back({s.call, s.label, s.detail, s.rawState, s.state, s.reason, s.dashboard, s.info});
+    ui::Station& st = m.stations.back();
+    if (nowEpoch < 0 || !history.slots(s.call, nowEpoch, slots)) continue;
+    st.history.assign(slots, slots + sdm::kHistorySlots);
+    const auto since = history.since(s.call);
+    st.since = since.at;
+    st.sinceExact = since.exact;
+    st.sinceClock = localClock(since.at, false);
+  }
   m.lastOkClock = localClock(lastOkEpoch, true);
   m.lastOkAgeSec = sinceOk;
   m.nextInSec = (poller.msUntilNext(now) + 999) / 1000;
@@ -230,8 +309,9 @@ void pushModel() {
   m.refreshAllowed = poller.manualAllowed(now);
   m.failures = poller.failures();
   m.lastError = lastError;
-  m.nowEpoch = clockValid() ? static_cast<int64_t>(time(nullptr)) : -1;
-  m.clock = clockValid() ? localClock(time(nullptr), false) : "";
+  m.nowEpoch = nowEpoch;
+  m.clock = localClock(nowEpoch, false);
+  m.clockUtc = formatClock(nowEpoch, false, true);
   for (const auto& e : cfgErrors) m.configErrors.push_back(e.field + ": " + e.message);
   m.configSource = store::sourceText(cfgSource);
   m.scheduleText = scheduleText();
@@ -274,6 +354,8 @@ void handleFetchResult() {
       haveData = true;
       lastOkMs = now;
       lastOkEpoch = clockValid() ? static_cast<int64_t>(time(nullptr)) : -1;
+      // A gap up to the NO DATA limit counts as the same state throughout.
+      for (const auto& s : feed.stations) history.record(s.call, s.state, lastOkEpoch, cfg.staleSeconds);
       lastError.clear();
       poller.succeeded(now);
       Serial.printf("feed ok: %u stations\n", static_cast<unsigned>(feed.stations.size()));
@@ -448,6 +530,23 @@ ui::Callbacks callbacks() {
     pushModel();
   };
   cb.sdFormat = [] { startFormat(); };
+  // Until a tap, like the real one; the care state stays Normal meanwhile.
+  // Brightness follows the page as it changes; the rest applies on leaving it.
+  cb.brightnessPreview = [](int v) {
+    cfg.display.brightness = v;
+    if (backlightOn) board::setBacklight(static_cast<uint8_t>(v));
+  };
+  cb.tuned = [](const sdm::Tuning& t) {
+    sdm::applyTuning(cfg, t);
+    saveConfig();
+    configureCare();
+    poller.setInterval(static_cast<uint32_t>(cfg.pollSeconds) * 1000);
+    Serial.printf("config: display & timing saved (rev %d)\n", cfg.rev);
+  };
+  cb.previewSaver = [] {
+    Serial.println("screen: screensaver preview");
+    showNextSaver();
+  };
   cb.calibrated = [](const sdm::TouchCal& c) {
     cfg.touch = c;
     saveConfig();
@@ -490,6 +589,9 @@ void setup() {
 
   ui::init(board::width(), board::height(), board::nativeWidth(), board::nativeHeight(), cfg.display.rotation,
            callbacks());
+  int dx, dy;
+  sdm::careShift(shiftStep, dx, dy);  // start on the orbit: every later move is one pixel
+  ui::setShift(dx, dy);
 
   poller.setInterval(static_cast<uint32_t>(cfg.pollSeconds) * 1000);
   castore::begin(store::readExtraCa());
@@ -504,6 +606,7 @@ void setup() {
   if (!cfg.touch.valid || board::bootButtonHeld()) ui::showCalibration();
   else if (cfg.wifi.empty()) ui::showWifiSetup();
   pushModel();
+  configureCare();
   applyBacklight();
 }
 
@@ -513,16 +616,21 @@ void loop() {
   handleFetchResult();
   networkTick();
   uiTick();
-  if (now - lastUiMs >= 1000) {
+  if (now - lastUiMs >= 1000 || wakePending || closeSaverPending) {
     lastUiMs = now;
+    wakePending = false;
+    if (closeSaverPending) {
+      closeSaverPending = false;
+      ui::closeSaver();  // before the state machine notices, so it's instant
+    }
     applyBacklight();
     pushModel();
   }
   if (now - lastShiftMs >= kShiftEveryMs) {
     lastShiftMs = now;
-    static const int8_t shifts[4][2] = {{0, 0}, {2, 0}, {2, 2}, {0, 2}};
-    shiftIdx = (shiftIdx + 1) & 3;
-    ui::setShift(shifts[shiftIdx][0], shifts[shiftIdx][1]);
+    int dx, dy;
+    sdm::careShift(++shiftStep, dx, dy);
+    ui::setShift(dx, dy);
   }
   lv_timer_handler();
   delay(5);

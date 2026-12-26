@@ -1,5 +1,6 @@
 // Device configuration: /wa0rc/config.json on the SD card (mirrored to NVS).
 #pragma once
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -19,7 +20,17 @@ struct DisplayCfg {
   int brightness = 200; // 1..255 while the schedule says on
   bool invert = false;  // panel colour inversion (some CYD batches need it)
   bool bgr = false;     // swap red/blue (some CYD batches need it)
+  // Image-retention care (see screen_care.h).
+  int saverMinutes = 30;          // screensaver after this many quiet minutes; 0 = off, else 5..240
+  int saverSeconds = 60;          // how long it runs, 10..600
+  std::string saverStyle = "cycle";  // cycle, bounce, stars, mystify
+  int refreshMinutes = 15;        // colour cycle in the dark before the panel sleeps, 0..120
 };
+
+// Screensaver styles in the order "cycle" goes through them.
+extern const char* const kSaverStyles[3];
+// Index into kSaverStyles for a config value and the n-th saver of the day.
+int saverStyleIndex(const std::string& style, uint32_t n);
 
 struct Config {
   int rev = 0;  // save counter: picks the newer of the SD and internal copies

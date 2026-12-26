@@ -17,7 +17,11 @@
     "rotation": 1,
     "brightness": 200,
     "invert": false,
-    "bgr": false
+    "bgr": false,
+    "saver_minutes": 30,
+    "saver_seconds": 60,
+    "saver_style": "cycle",
+    "refresh_minutes": 15
   },
   "stations": [
     { "call": "WA0RC-B", "label": "D-STAR" },

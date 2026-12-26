@@ -5,10 +5,12 @@
 //   python3 tools/ppm2png.py <out dir>
 #include <lvgl.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
 
+#include "history.h"
 #include "ui.h"
 
 namespace {
@@ -72,9 +74,29 @@ ui::Model okModel() {
   m.lastOkAgeSec = 40;
   m.nextInSec = 20;
   m.clock = "14:32";
+  m.clockUtc = "20:32";
+  m.nowEpoch = 1797748320;  // 20:32 UTC
+  // 24 h of history: the monitor started 21 h ago; KD0JWD dropped out overnight.
+  const uint8_t on = sdm::historySlot(sdm::StationState::OnAir);
+  for (auto& st : m.stations) {
+    st.history.assign(sdm::kHistorySlots, on);
+    std::fill(st.history.begin(), st.history.begin() + 36, 0);
+    st.since = m.nowEpoch - 21 * 3600;
+    st.sinceClock = "17:32";
+  }
+  auto& dmr = m.stations[1].history;
+  std::fill(dmr.begin() + 120, dmr.begin() + 150, sdm::historySlot(sdm::StationState::OffAir));
+  std::fill(dmr.begin() + 150, dmr.begin() + 160, sdm::historySlot(sdm::StationState::Degraded));
+  m.stations[1].since = m.nowEpoch - 128 * 300;
+  m.stations[1].sinceExact = true;
+  m.stations[1].sinceClock = "09:52";
+  m.stations[2].history[250] = sdm::historySlot(sdm::StationState::OffAir);  // one 5-minute blip
+  m.stations[2].since = m.nowEpoch - 37 * 300;
+  m.stations[2].sinceExact = true;
+  m.stations[2].sinceClock = "17:27";
   m.configSource = "SD card (/wa0rc/config.json)";
   m.scheduleText = "Mon-Fri 07:00-18:00";
-  m.version = "0.1.0-sim";
+  m.version = "0.2.0-sim";
   return m;
 }
 
@@ -148,7 +170,7 @@ void scenes(const std::string& tag) {
   ui::Model setup;
   setup.configSource = "defaults";
   setup.mac = "24:6F:28:AA:BB:CC";
-  setup.version = "0.1.0-sim";
+  setup.version = "0.2.0-sim";
   setup.scheduleText = "Mon-Fri 07:00-18:00";
   ui::update(setup);
   snap(tag + "-04-main-first-boot");
@@ -160,6 +182,10 @@ void scenes(const std::string& tag) {
   snap(tag + "-05-settings");
 
   ui::update(m);
+  ui::showTuning();
+  snap(tag + "-05b-display-timing");
+  ui::showSettings();
+
   ui::showWifiSetup();
   ui::showScanResults({{"Building-Guest", -58, true}, {"CorpNet", -63, false}, {"HP-Print-5F", -71, false},
                        {"Building-Guest", -80, true}, {"Derek-Home", -85, false}},
@@ -205,6 +231,16 @@ void scenes(const std::string& tag) {
   ui::showSdResult(true, "Card formatted (FAT32, 14.8 GB free). Settings restored.");
   snap(tag + "-15-sd-done");
   ui::showMain();
+
+  ui::update(mixed);
+  ui::showSaver(ui::Saver::Bounce);
+  snap(tag + "-23-saver-bounce");
+  ui::showSaver(ui::Saver::Stars);
+  snap(tag + "-24-saver-stars");
+  ui::showSaver(ui::Saver::Mystify);
+  snap(tag + "-25-saver-mystify");
+  ui::closeSaver();
+  ui::update(m);
 }
 
 }  // namespace
