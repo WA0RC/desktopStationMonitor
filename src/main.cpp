@@ -288,6 +288,7 @@ void pushModel() {
   m.rssi = wifimgr::rssi();
   m.haveData = haveData;
   const uint32_t sinceOk = haveData ? (now - lastOkMs) / 1000 : 0;
+  m.tuning = sdm::tuningFrom(cfg);
   m.stale = sdm::isStale(haveData, sinceOk, clockValid(), time(nullptr), feed.generatedAt, cfg.staleSeconds);
   const int64_t nowEpoch = clockValid() ? static_cast<int64_t>(time(nullptr)) : -1;
   uint8_t slots[sdm::kHistorySlots];
@@ -530,6 +531,18 @@ ui::Callbacks callbacks() {
   };
   cb.sdFormat = [] { startFormat(); };
   // Until a tap, like the real one; the care state stays Normal meanwhile.
+  // Brightness follows the page as it changes; the rest applies on leaving it.
+  cb.brightnessPreview = [](int v) {
+    cfg.display.brightness = v;
+    if (backlightOn) board::setBacklight(static_cast<uint8_t>(v));
+  };
+  cb.tuned = [](const sdm::Tuning& t) {
+    sdm::applyTuning(cfg, t);
+    saveConfig();
+    configureCare();
+    poller.setInterval(static_cast<uint32_t>(cfg.pollSeconds) * 1000);
+    Serial.printf("config: display & timing saved (rev %d)\n", cfg.rev);
+  };
   cb.previewSaver = [] {
     Serial.println("screen: screensaver preview");
     showNextSaver();

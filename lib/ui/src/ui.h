@@ -11,6 +11,7 @@
 #include "sd_status.h"
 #include "station_state.h"
 #include "touch_cal.h"
+#include "tuning.h"
 
 namespace ui {
 
@@ -53,6 +54,7 @@ struct Model {
   std::vector<std::string> configErrors;
   std::string configSource;  // "SD card", "internal memory", "defaults"
   std::string scheduleText;  // "Mon-Fri 07:00-18:00"
+  sdm::Tuning tuning;        // current values for the Display & timing page
   std::string version;
   // SD card screen
   sdm::SdStatus sd;
@@ -76,6 +78,8 @@ struct Callbacks {
   std::function<void()> sdRefresh;  // re-read card status, then update()
   std::function<void()> sdFormat;   // confirmed in the modal; app shows the busy screen
   std::function<void()> previewSaver;  // app picks the style and calls showSaver()
+  std::function<void(int)> brightnessPreview;      // while on Display & timing
+  std::function<void(const sdm::Tuning&)> tuned;   // leaving it, when something changed
 };
 
 // Builds all screens for a display of w x h. nativeW/H and rotation are needed
@@ -90,6 +94,7 @@ void showMain();
 void showSettings();
 void showStation(const std::string& call);  // detail screen; does nothing for an unknown call
 void showWifiSetup();   // starts a scan
+void showTuning();      // Display & timing, from Model::tuning
 void showCalibration(); // touch calibration; app must feed raw points
 bool calibrating();
 // True while a screen other than the main one or a screensaver is open

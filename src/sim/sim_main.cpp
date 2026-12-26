@@ -182,6 +182,10 @@ void scenes(const std::string& tag) {
   snap(tag + "-05-settings");
 
   ui::update(m);
+  ui::showTuning();
+  snap(tag + "-05b-display-timing");
+  ui::showSettings();
+
   ui::showWifiSetup();
   ui::showScanResults({{"Building-Guest", -58, true}, {"CorpNet", -63, false}, {"HP-Print-5F", -71, false},
                        {"Building-Guest", -80, true}, {"Derek-Home", -85, false}},

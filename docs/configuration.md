@@ -11,8 +11,13 @@ set on the screen or in a file on the microSD card.
    card is missing or its file can't be read.
 3. **Built-in defaults** when neither exists.
 
-Changes made on the screen (Wi-Fi, rotation, touch calibration) are saved to
-both the card and internal memory. When a card is inserted that has no
+Changes made on the screen are saved to both the card and internal memory:
+Wi-Fi, rotation, touch calibration, and under **Settings → Display & timing**
+brightness, `schedule.enabled`, the screensaver (`display.saver_*`),
+`display.refresh_minutes`, `poll_seconds` and `stale_seconds`. That page
+offers a fixed set of choices for each and saves when you leave it;
+brightness changes as you tap. It keeps `stale_seconds` at least twice
+`poll_seconds`. When a card is inserted that has no
 `config.json`, the device writes its current settings there, so you can take
 the card to a computer and edit them.
 

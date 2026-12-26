@@ -134,6 +134,12 @@ struct State {
   lv_obj_t* detailStrip = nullptr;
   std::string detailUrl;
 
+  // display & timing: built when opened, freed when closed
+  lv_obj_t* tuning = nullptr;
+  sdm::Tuning tune, tuneStart;
+  std::vector<lv_obj_t*> tuneValues;  // per row
+  std::vector<lv_obj_t*> tuneBtns;    // per row: minus, plus
+
   // settings
   lv_obj_t* settings = nullptr;
   lv_obj_t* settingsInfo = nullptr;
@@ -358,6 +364,88 @@ void onPreviewSaver(lv_event_t*) {
   else showSaver(Saver::Bounce);
 }
 void onSdCard(lv_event_t*) { showSdCard(); }
+void onTuningBtn(lv_event_t*) { showTuning(); }
+void onBackToSettings(lv_event_t*) { showSettings(); }
+
+void refreshTuning() {
+  for (size_t i = 0; i < S.tuneValues.size(); ++i) {
+    const sdm::TuneRow& r = sdm::kTuneRows[i];
+    setText(S.tuneValues[i], sdm::tuneText(r, S.tune.*r.field).c_str());
+    for (int k = 0; k < 2; ++k) {
+      sdm::Tuning probe = S.tune;
+      lv_obj_t* b = S.tuneBtns[2 * i + k];
+      if (sdm::tuneStep(probe, i, k ? 1 : -1)) lv_obj_remove_state(b, LV_STATE_DISABLED);
+      else lv_obj_add_state(b, LV_STATE_DISABLED);
+    }
+  }
+}
+
+// User data: row * 2 + (1 for plus).
+void onTuneStep(lv_event_t* e) {
+  const auto ud = reinterpret_cast<uintptr_t>(lv_event_get_user_data(e));
+  const size_t row = ud / 2;
+  if (!sdm::tuneStep(S.tune, row, ud % 2 ? 1 : -1)) return;
+  if (sdm::kTuneRows[row].field == &sdm::Tuning::brightness && S.cb.brightnessPreview)
+    S.cb.brightnessPreview(S.tune.brightness);
+  refreshTuning();
+}
+
+// Saved once, on the way out, not on every tap (flash wear).
+void onTuningClosed(lv_event_t*) {
+  if (!S.tuning) return;
+  lv_obj_delete_async(S.tuning);
+  S.tuning = nullptr;
+  S.tuneValues.clear();
+  S.tuneBtns.clear();
+  if (S.tune != S.tuneStart && S.cb.tuned) S.cb.tuned(S.tune);
+}
+
+void buildTuning() {
+  const Layout& L = S.L;
+  S.tuning = screen();
+  lv_obj_add_event_cb(S.tuning, onTuningClosed, LV_EVENT_SCREEN_UNLOADED, nullptr);
+  header(S.tuning, "Display & timing", onBackToSettings);
+  lv_obj_t* body = lv_obj_create(S.tuning);
+  lv_obj_remove_style_all(body);
+  lv_obj_set_size(body, L.w, L.h - L.top);
+  lv_obj_set_pos(body, 0, L.top);
+  lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_all(body, L.pad + 4, 0);
+  lv_obj_set_style_pad_row(body, L.pad + 2, 0);
+  lv_obj_set_scroll_dir(body, LV_DIR_VER);
+  lv_obj_set_style_width(body, 3, LV_PART_SCROLLBAR);
+  lv_obj_set_style_bg_color(body, c(kMuted), LV_PART_SCROLLBAR);
+  lv_obj_set_style_bg_opa(body, LV_OPA_70, LV_PART_SCROLLBAR);
+  lv_obj_set_scrollbar_mode(body, LV_SCROLLBAR_MODE_AUTO);
+  const int btn = std::max(40, L.top + 6);
+  for (size_t i = 0; i < sdm::kTuneRowCount; ++i) {
+    lv_obj_t* row = plain(body);
+    lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(row, c(kRow), 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(row, 6, 0);
+    lv_obj_set_style_pad_all(row, L.pad, 0);
+    lv_obj_set_style_pad_left(row, L.pad + 4, 0);
+    lv_obj_set_style_pad_column(row, L.pad + 2, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t* text = plain(row);
+    lv_obj_set_flex_grow(text, 1);
+    lv_obj_set_height(text, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(text, LV_FLEX_FLOW_COLUMN);
+    lv_obj_t* name = label(text, L.f.small, kMuted, sdm::kTuneRows[i].name);
+    lv_obj_set_width(name, lv_pct(100));
+    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+    S.tuneValues.push_back(label(text, L.f.body, kText, ""));
+    for (int k = 0; k < 2; ++k) {
+      lv_obj_t* b = iconButton(row, k ? LV_SYMBOL_PLUS : LV_SYMBOL_MINUS, btn, nullptr);
+      lv_obj_set_ext_click_area(b, 2);  // neighbours are close: don't reach into them
+      lv_obj_add_event_cb(b, onTuneStep, LV_EVENT_CLICKED, reinterpret_cast<void*>(i * 2 + k));
+      S.tuneBtns.push_back(b);
+    }
+  }
+  refreshTuning();
+}
 void onSdRefresh(lv_event_t*) {
   setText(S.sdResult, "");
   if (S.cb.sdRefresh) S.cb.sdRefresh();
@@ -918,7 +1006,8 @@ void buildSettings() {
   lv_obj_set_style_pad_column(btns, L.pad + 2, 0);
   lv_obj_set_style_pad_row(btns, L.pad + 2, 0);
   // One full-width button per row: side by side, the labels clip. Wide: buttons grow to fill each row.
-  lv_obj_t* bs[5] = {textButton(btns, LV_SYMBOL_WIFI " Wi-Fi setup", L.f.body, onWifiSetup),
+  lv_obj_t* bs[6] = {textButton(btns, LV_SYMBOL_WIFI " Wi-Fi setup", L.f.body, onWifiSetup),
+                     textButton(btns, LV_SYMBOL_SETTINGS " Display & timing", L.f.body, onTuningBtn),
                      textButton(btns, LV_SYMBOL_LOOP " Rotate", L.f.body, onRotate),
                      textButton(btns, LV_SYMBOL_EDIT " Calibrate touch", L.f.body, onCalibrate),
                      textButton(btns, LV_SYMBOL_SD_CARD " SD card", L.f.body, onSdCard),
@@ -1631,6 +1720,13 @@ void showStation(const std::string& call) {
   buildDetail(*st);
   updateDetail(*st, S.model);
   lv_screen_load(S.detail);
+}
+
+void showTuning() {
+  if (S.tuning) return;
+  S.tune = S.tuneStart = S.model.tuning;
+  buildTuning();
+  lv_screen_load(S.tuning);
 }
 
 void showWifiSetup() {

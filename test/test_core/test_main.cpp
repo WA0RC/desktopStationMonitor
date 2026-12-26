@@ -18,6 +18,7 @@
 #include "schedule.h"
 #include "screen_care.h"
 #include "station_state.h"
+#include "tuning.h"
 #include "status.h"
 #include "tap_filter.h"
 #include "touch_cal.h"
@@ -875,6 +876,70 @@ void test_history_since() {
   TEST_ASSERT_EQUAL(kT0 + 240, h.since("A").at);
 }
 
+void test_tuning_roundtrip_and_text() {
+  sdm::Config c;
+  c.display.saverStyle = "stars";
+  c.schedule.enabled = false;
+  sdm::Tuning t = sdm::tuningFrom(c);
+  TEST_ASSERT_EQUAL(2, t.saverStyle);
+  TEST_ASSERT_EQUAL(0, t.scheduleOn);
+  sdm::Config d;
+  sdm::applyTuning(d, t);
+  TEST_ASSERT_EQUAL_STRING("stars", d.display.saverStyle.c_str());
+  TEST_ASSERT_FALSE(d.schedule.enabled);
+  TEST_ASSERT_TRUE(sdm::tuningFrom(d) == t);
+  // Every choice is valid in the file.
+  for (size_t r = 0; r < sdm::kTuneRowCount; ++r)
+    for (size_t i = 0; i < sdm::kTuneRows[r].n; ++i) {
+      sdm::Tuning x;
+      x.pollSeconds = 30;  // so every "no data after" choice is allowed
+      x.*sdm::kTuneRows[r].field = sdm::kTuneRows[r].opts[i];
+      sdm::Config y;
+      sdm::applyTuning(y, x);
+      std::vector<sdm::ConfigError> errs;
+      const std::string json = sdm::serializeConfig(y);
+      sdm::Config z;
+      TEST_ASSERT_TRUE(sdm::parseConfig(json.c_str(), json.size(), z, errs));
+      TEST_ASSERT_EQUAL_MESSAGE(0, errs.size(), sdm::kTuneRows[r].name);
+    }
+  TEST_ASSERT_EQUAL_STRING("78%", sdm::tuneText(sdm::kTuneRows[0], 200).c_str());
+  TEST_ASSERT_EQUAL_STRING("Always lit", sdm::tuneText(sdm::kTuneRows[1], 0).c_str());
+  TEST_ASSERT_EQUAL_STRING("Off", sdm::tuneText(sdm::kTuneRows[2], 0).c_str());
+  TEST_ASSERT_EQUAL_STRING("4 h", sdm::tuneText(sdm::kTuneRows[2], 240).c_str());
+  TEST_ASSERT_EQUAL_STRING("30 s", sdm::tuneText(sdm::kTuneRows[3], 30).c_str());
+  TEST_ASSERT_EQUAL_STRING("2 min", sdm::tuneText(sdm::kTuneRows[3], 120).c_str());
+  TEST_ASSERT_EQUAL_STRING("Mystify", sdm::tuneText(sdm::kTuneRows[4], 3).c_str());
+}
+
+void test_tuning_steps() {
+  sdm::Tuning t;  // brightness 200 is not a choice: steps to the nearest
+  TEST_ASSERT_TRUE(sdm::tuneStep(t, 0, 1));
+  TEST_ASSERT_EQUAL(204, t.brightness);
+  t.brightness = 200;
+  TEST_ASSERT_TRUE(sdm::tuneStep(t, 0, -1));
+  TEST_ASSERT_EQUAL(179, t.brightness);
+  t.brightness = 255;
+  TEST_ASSERT_FALSE(sdm::tuneStep(t, 0, 1));  // numbers stop at the ends
+  TEST_ASSERT_TRUE(sdm::tuneStep(t, 1, 1));   // on/off wraps
+  TEST_ASSERT_EQUAL(0, t.scheduleOn);
+  t.saverStyle = 3;
+  TEST_ASSERT_TRUE(sdm::tuneStep(t, 4, 1));
+  TEST_ASSERT_EQUAL(0, t.saverStyle);
+  // "No data after" stays at least twice the fetch interval.
+  t.pollSeconds = 60;
+  t.staleSeconds = 120;
+  TEST_ASSERT_FALSE(sdm::tuneStep(t, 7, -1));
+  TEST_ASSERT_TRUE(sdm::tuneStep(t, 6, 1));  // poll 2 min: stale goes to 5 min
+  TEST_ASSERT_EQUAL(120, t.pollSeconds);
+  TEST_ASSERT_EQUAL(300, t.staleSeconds);
+  TEST_ASSERT_FALSE(sdm::tuneStep(t, 7, -1));
+  t.pollSeconds = 1800;
+  TEST_ASSERT_TRUE(sdm::tuneStep(t, 6, 1));
+  TEST_ASSERT_EQUAL(3600, t.pollSeconds);
+  TEST_ASSERT_EQUAL(7200, t.staleSeconds);
+  TEST_ASSERT_FALSE(sdm::tuneStep(t, 99, 1));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_feed_live_sample);
@@ -927,5 +992,7 @@ int main() {
   RUN_TEST(test_config_full_and_errors);
   RUN_TEST(test_config_bad_json_keeps_cfg);
   RUN_TEST(test_wifi_upsert_forget);
+  RUN_TEST(test_tuning_roundtrip_and_text);
+  RUN_TEST(test_tuning_steps);
   return UNITY_END();
 }

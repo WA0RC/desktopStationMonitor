@@ -20,6 +20,8 @@ bool fingerDown = false;
 
 int refreshes, rotates, scans, formats, sdReads;
 std::vector<std::string> connects, forgets;  // "ssid|password", "ssid"
+std::vector<int> previews;           // brightness previews
+std::vector<sdm::Tuning> tunes;      // saved from Display & timing
 
 void flush(lv_display_t* d, const lv_area_t*, uint8_t*) { lv_display_flush_ready(d); }
 
@@ -506,6 +508,44 @@ void test_preview_screensaver_from_settings() {
   TEST_ASSERT_FALSE(ui::saverActive());
 }
 
+void test_display_and_timing_saves_on_leaving() {
+  ui::update(okModel());  // brightness 200 = 78%
+  ui::showSettings();
+  run(50);
+  tap("Display & timing");
+  run(50);
+  assertShown("Brightness");
+  assertShown("78%");
+  assertShown("No data after");
+  tap(LV_SYMBOL_PLUS);  // the first row's: brightness
+  run(50);
+  assertShown("80%");
+  TEST_ASSERT_EQUAL(1, previews.size());
+  TEST_ASSERT_EQUAL(204, previews.back());
+  TEST_ASSERT_EQUAL(0, tunes.size());  // nothing saved until leaving
+  tap(LV_SYMBOL_LEFT);
+  run(50);
+  TEST_ASSERT_EQUAL(1, tunes.size());
+  TEST_ASSERT_EQUAL(204, tunes.back().brightness);
+  assertShown("Display & timing");  // back on Settings
+  // Opened and closed without a change: nothing saved.
+  tap("Display & timing");
+  run(50);
+  tap(LV_SYMBOL_LEFT);
+  run(50);
+  TEST_ASSERT_EQUAL(1, tunes.size());
+  // Every layout builds it, and it is freed on leaving.
+  for (auto [w, h] : {std::pair{240, 320}, std::pair{480, 320}, std::pair{480, 480}}) {
+    show(w, h, 1);
+    ui::showTuning();
+    run(50);
+    assertShown("Dark refresh");
+    ui::showMain();
+    run(50);
+  }
+  show(320, 240, 1);
+}
+
 int main() {
   lv_init();
   lv_tick_set_cb([]() -> uint32_t { return nowMs; });
@@ -525,6 +565,8 @@ int main() {
   cb.wifiForget = [](const std::string& s) { forgets.push_back(s); };
   cb.sdRefresh = [] { ++sdReads; };
   cb.sdFormat = [] { ++formats; };
+  cb.brightnessPreview = [](int v) { previews.push_back(v); };
+  cb.tuned = [](const sdm::Tuning& t) { tunes.push_back(t); };
   ui::init(320, 240, 240, 320, 1, cb);
 
   UNITY_BEGIN();
@@ -554,5 +596,6 @@ int main() {
   RUN_TEST(test_top_bar_clocks_and_wifi_trouble);
   RUN_TEST(test_state_age_and_history);
   RUN_TEST(test_preview_screensaver_from_settings);
+  RUN_TEST(test_display_and_timing_saves_on_leaving);
   return UNITY_END();
 }

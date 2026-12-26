@@ -79,6 +79,9 @@ in CI but haven't been run on a real board; see
   firmware updates go over USB or as `/wa0rc/firmware.bin` on the card.
 - **On-screen Wi-Fi setup:** scan, pick, type the password on the touch
   keyboard, test, save. Several networks in priority order.
+- **Display & timing on screen:** brightness, schedule on/off, screensaver
+  timing and style, the dark refresh, fetch interval and when data counts as
+  stale, with − / + buttons under Settings. No SD card or computer needed.
 - **Local and UTC time** side by side in the top bar.
 - **How long and how it went:** once the monitor has seen a station change
   state, its row shows how long it has been in the new state (`for 3 h`).
